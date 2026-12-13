@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-13.1"
+VERSION = "2026-12-13.2"
 
 try:
     import pillow_heif
@@ -849,7 +849,7 @@ def fit_printed(mo, d, year, printed):
                     best = cand
     return best, True
 
-def dos_by_fit(boxes, cut, printed):
+def dos_by_fit(boxes, cut, printed, back=0, days=46, prior=0.02):
     """Score every date from the printed one to ~6 weeks later against all readings of the handwritten lines."""
     readings, used = [], []
     for b in boxes:
@@ -867,8 +867,8 @@ def dos_by_fit(boxes, cut, printed):
         used.append(b)
     if not readings:
         return None
-    lo = datetime.strptime(printed, "%m/%d/%Y")
-    cands = [(lo + timedelta(days=k), date_forms(lo + timedelta(days=k)), k * 0.02) for k in range(46)]
+    lo = datetime.strptime(printed, "%m/%d/%Y") - timedelta(days=back)
+    cands = [(lo + timedelta(days=k), date_forms(lo + timedelta(days=k)), k * prior) for k in range(days)]
     best, sure = best_fit(cands, readings)
     return {"v": best.strftime("%m/%d/%Y"), "flag": "ok" if sure else "warn", "box": union(used),
             "hw": [[b["x1"], b["y1"], b["x2"], b["y2"], 0.0] for b in used]} if best else None
@@ -977,8 +977,15 @@ def add_rereads(path, boxes, h):
 PLANS = {"eyemed": ["eyemed"], "spectera": ["spectera"]}   # anything else is treated as VSP (the original form)
 PLAN_NAMES = {"vsp": "VSP", "eyemed": "EyeMed", "spectera": "Spectera"}
 
+EYEMED_PHRASES = ["service eligibility", "responsible member", "benefit level", "member benefits display",
+                  "will not receive an authorization", "member eligible as of", "service frequency"]
+
 def guess_plan(boxes):
-    """Which insurance printed this form: its name is on the page (EyeMed, Spectera); default VSP."""
+    """Which insurance printed this form: its name on the page, or (EyeMed) its typical wording; default VSP."""
+    flat = [re.sub(r"\s", "", b["t"].lower()) for b in boxes]
+    if sum(any(fuzz.partial_ratio(p.replace(" ", ""), t) >= 85 for t in flat if len(t) >= len(p) * 0.7)
+           for p in EYEMED_PHRASES) >= 3:
+        return "eyemed"
     for plan, keys in PLANS.items():
         for b in boxes:
             t = b["t"].lower().replace(" ", "")
@@ -990,7 +997,81 @@ def cpt_lines(plan):
     """Codes/fees for a plan: config.CPT_LINES_BY_PLAN["eyemed"] if set, else the normal CPT_LINES."""
     return (getattr(config, "CPT_LINES_BY_PLAN", {}) or {}).get(plan) or config.CPT_LINES
 
+
+# ---------------- EyeMed ----------------
+# EyeMed's "Member Details / Service Eligibility" printout: no auth # (the member ID identifies the claim);
+# member ID, DOB, gender and the eligibility-check date are printed; the doctor writes Dx, exam code (92004),
+# date of service and copay by hand on the RIGHT side, between "Service Eligibility" and the Provider table.
+EM_EXAM_CODES = ["92004", "92014", "S0620", "S0621"]
+
+def parse_member_id(t):
+    t = re.sub(r"[\s:#.\-]", "", t.translate(DIGITISH))
+    m = re.search(r"\d{6,14}", t)
+    return m.group(0) if m else None
+
+def parse_gender_word(t):
+    m = re.search(r"\b(male|female|m|f)\b", t.lower())
+    return {"male": "M", "m": "M", "female": "F", "f": "F"}[m.group(1)] if m else None
+
+def eyemed_hw_zone(boxes, h):
+    """Handwriting = lines that START in the right part of the page, between 'Service Eligibility' and the Provider table."""
+    cy = lambda b: (b["y1"] + b["y2"]) / 2
+    top = [b for b, _, _ in label_boxes(boxes, ["service eligibility"])]
+    bot = [b for b, _, _ in label_boxes(boxes, ["provider", "date of service", "location"]) if len(b["t"].strip()) < 22]
+    y1 = min(cy(b) for b in top) if top else h * 0.25
+    y2 = min([cy(b) for b in bot if cy(b) > y1] or [h * 0.6])
+    left, right = min(b["x1"] for b in boxes), max(b["x2"] for b in boxes)
+    xcut = left + 0.55 * (right - left)
+    return [b for b in boxes if y1 < cy(b) < y2 and b["x1"] > xcut], y1, y2
+
+def parse_eyemed(boxes, h):
+    hw, y1, y2 = eyemed_hw_zone(boxes, h)
+    loose = lambda t: parse_date_any(t) or parse_date_any(re.sub(r"(\d{1,2}\s*/\s*\d{2})\s*(\d{4})", r"\1/\2", t))
+    dosl = [(b, e) for b, e, _ in label_boxes(boxes, ["date of service"]) if len(b["t"].strip()) < 22]
+    printed = next((v for b, e in dosl for v in [value_from(boxes, b, e, loose)] if v), None)
+    dos = (dos_by_fit(hw, -1, printed, back=75, days=83, prior=0) if printed else None) or {"v": "", "flag": "missing"}
+    dos.update(back=75, days=83)
+    if dos.get("flag") == "missing" and printed:
+        dos = {"v": printed, "flag": "warn", "note": "no handwritten date found, used the eligibility-check date"}
+    else:
+        dos["flag"] = "warn" if dos.get("flag") == "ok" and not dos.get("hw") else dos.get("flag", "warn")
+    if printed:
+        dos["printed"] = printed
+    top = [b for b in boxes if (b["y1"] + b["y2"]) / 2 < y1]      # printed Member Details block only
+    mid = value_near(top, ["member id"], parse_member_id)
+    dob = value_near(top, ["date of birth"], parse_date_any)
+    sex = value_near(top, ["gender"], parse_gender_word)
+    # handwritten exam code (92004 / 92014 / S0620 / S0621): closest match on any handwritten line
+    code, best = "", 0
+    for b in hw:
+        for t in [b["t"]] + (b.get("alts") or []):
+            tt = re.sub(r"\s", "", t.upper().translate(str.maketrans("OoIlZz", "001122")))
+            for c in EM_EXAM_CODES:
+                r = fuzz.partial_ratio(c, tt) if len(tt) >= 4 else 0
+                if r > best:
+                    code, best = c, r
+    copay = None
+    for b in hw:
+        copay = parse_money(b["t"])
+        if copay:
+            break
+    hx = guess_hcodes(hw, -1)
+    lines = [[b["x1"], b["y1"], b["x2"], b["y2"], 0.0] for b in hw]
+    return {"plan": "eyemed",
+            "auth": {"v": mid or "", "flag": "ok" if mid else "missing"},      # member ID (no auth # on EyeMed)
+            "dos": dos, "hcodes": hx,
+            "cpt_code": {"v": code, "flag": "ok" if best >= 90 else "warn" if best >= 70 else "missing"},
+            "copay": {"v": copay or "", "flag": "warn" if copay else "missing"},
+            "gender": {"v": sex or "", "flag": "ok" if sex else "missing"},
+            "patient_dob": {"v": dob or "", "flag": "ok" if dob else "missing"},
+            "dependent": {"v": False, "flag": "ok"},
+            "insured_dob": {"v": "", "flag": "ok"}, "insured_gender": {"v": "", "flag": "ok"},
+            "zone": {"cut": y1, "end": y2}, "em_hw": lines,
+            "raw": [b["t"] + (f"   [re-read: {' | '.join(b['alts'][:6])}]" if b.get("alts") else "") for b in boxes]}
+
 def parse(boxes, h):
+    if guess_plan(boxes) == "eyemed":
+        return parse_eyemed(boxes, h)
     # Measure the handwritten cutoff on the page itself (where text is), not the whole photo
     cut = handwriting_cut(boxes, h)
     end = zone_end(boxes, cut)
@@ -1121,12 +1202,26 @@ def refine(path, data):
     dos = data.get("dos") or {}
     if dos.get("hw"):
         lo = datetime.strptime(dos["printed"], "%m/%d/%Y") if dos.get("printed") else datetime.now() - timedelta(days=60)
-        cands = [((lo + timedelta(days=k)).strftime("%m/%d/%Y"), date_forms(lo + timedelta(days=k))) for k in range(46)]
+        lo -= timedelta(days=dos.get("back", 0))
+        cands = [((lo + timedelta(days=k)).strftime("%m/%d/%Y"), date_forms(lo + timedelta(days=k)))
+                 for k in range(dos.get("days", 46))]
         r = pick(img, dos["hw"], cands)
         if r:
             v, margin, top = r
             dos.update(v=v, flag="ok" if margin >= CTC_SURE["dos"] else "warn", via="ctc",
                        ctc={"margin": round(margin, 2), "top": top})
+    # EyeMed: handwritten exam code and copay, by fit
+    if data.get("em_hw"):
+        r = pick(img, data["em_hw"], [(c, {c}) for c in EM_EXAM_CODES])
+        if r:
+            v, margin, top = r
+            data["cpt_code"] = {"v": v, "flag": "ok" if margin >= 6 else "warn", "via": "ctc",
+                                "ctc": {"margin": round(margin, 2), "top": top}}
+        amts = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
+        r = pick(img, data["em_hw"], [(f"{n}.00", {f"${n} copay", f"${n}copay", f"${n}", f"${n}.00", f"$ {n} copay"}) for n in amts])
+        if r:
+            v, margin, top = r
+            data["copay"] = {"v": v, "flag": "warn", "via": "ctc", "ctc": {"margin": round(margin, 2), "top": top}}
     # Holder DOB: every day in VSP's printed month and year
     dob = data.get("insured_dob") or {}
     if dob.get("hw") and dob.get("pm") and dob.get("py"):
@@ -1668,6 +1763,8 @@ def status(cid):
         fields.append({"label": lbl, "flag": "warn" if (f == "missing" and k not in need_paper) else f})
     return jsonify(status="done", dependent=bool((d.get("dependent") or {}).get("v")), fields=fields)
 
+CHECKABLE_EYEMED = [("auth", "Member ID"), ("dos", "Date of service"), ("cpt_code", "Exam code"), ("hcodes", "Dx"),
+                    ("copay", "Copay"), ("gender", "Patient sex"), ("patient_dob", "Patient DOB")]
 CHECKABLE = [("auth", "Auth #"), ("dependent", "Type"), ("dos", "Date of service"), ("insured_dob", "Holder DOB"),
              ("hcodes", "Dx"), ("copay", "Copay"), ("gender", "Patient sex"), ("insured_gender", "Holder sex")]
 
@@ -1682,7 +1779,9 @@ def _field_view(d, k):
     elif k == "dependent":
         view.update(kind="pick", value="Dependent" if dep else "Self", raw="Dependent" if dep else "Self",
                     choices=["Self", "Dependent"], flag="ok")
-    elif k in ("dos", "insured_dob"):
+    elif k == "cpt_code":
+        view.update(kind="pick", value=v or "", choices=EM_EXAM_CODES)
+    elif k in ("dos", "insured_dob", "patient_dob"):
         top = [t for t in ((f.get("ctc") or {}).get("top") or []) if t]
         if v and v not in top:
             top = [v] + top
@@ -1708,7 +1807,7 @@ def details(cid):
     d = cl["data"]
     dep = bool((d.get("dependent") or {}).get("v"))
     out = []
-    for k, lbl in CHECKABLE:
+    for k, lbl in (CHECKABLE_EYEMED if d.get("plan") == "eyemed" else CHECKABLE):
         if k in ("insured_dob", "insured_gender") and not dep:
             continue
         out.append(dict(_field_view(d, k), label=lbl))
@@ -1720,7 +1819,9 @@ def _clean_fix(k, v):
     if k == "auth":
         d = re.sub(r"\D", "", v)
         return d if 6 <= len(d) <= 14 else None
-    if k in ("dos", "insured_dob"):
+    if k == "cpt_code":
+        return v.upper() if v.upper() in EM_EXAM_CODES else None
+    if k in ("dos", "insured_dob", "patient_dob"):
         d = re.sub(r"\D", "", v)
         m = re.match(r"^(\d{1,2})\D+(\d{1,2})\D+(\d{2}|\d{4})$", v)
         if m:
@@ -1768,7 +1869,7 @@ def check(cid):
     first = not d.get("checked")                      # log right/wrong once per claim
     dep0 = bool((d.get("dependent") or {}).get("v"))
     rows = []
-    for k, _ in CHECKABLE:
+    for k, _ in (CHECKABLE_EYEMED if d.get("plan") == "eyemed" else CHECKABLE):
         if k in ("insured_dob", "insured_gender") and not dep0:
             continue
         f = d.get(k) or {}
