@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-13.4"
+VERSION = "2026-12-13.5"
 
 try:
     import pillow_heif
@@ -1024,6 +1024,26 @@ def eyemed_hw_zone(boxes, h):
     xcut = left + 0.55 * (right - left)
     return [b for b in boxes if y1 < cy(b) < y2 and b["x1"] > xcut], y1, y2
 
+EM_LOC_FILE = os.path.join(BASE, "eyemed_locations.json")
+
+def em_offices():
+    try:
+        return json.load(open(EM_LOC_FILE))
+    except Exception:
+        return []
+
+def em_match_office(text):
+    """The office (from EyeMed's dropdown) whose address matches what's printed on the form."""
+    n = lambda t: re.sub(r"[^A-Z0-9]", "", str(t).upper())
+    want, best, score = n(text), "", 0
+    for o in em_offices():
+        k = 0
+        while k < min(len(want), len(n(o))) and want[k] == n(o)[k]:
+            k += 1
+        if k > score:
+            best, score = o, k
+    return best if score >= 6 else ""
+
 def parse_eyemed(boxes, h):
     hw, y1, y2 = eyemed_hw_zone(boxes, h)
     loose = lambda t: parse_date_any(t) or parse_date_any(re.sub(r"(\d{1,2}\s*/\s*\d{2})\s*(\d{4})", r"\1/\2", t))
@@ -1058,7 +1078,11 @@ def parse_eyemed(boxes, h):
             break
     hx = guess_hcodes(hw, -1)
     lines = [[b["x1"], b["y1"], b["x2"], b["y2"], 0.0] for b in hw]
-    return {"plan": "eyemed", "location": loc or "",
+    name = value_near(top, ["member name"], parse_name)
+    office = em_match_office(loc) if loc else ""
+    return {"plan": "eyemed",
+            "location": {"v": office or loc or "", "flag": "ok" if office else "warn" if loc else "missing"},
+            "name": {"v": (name or "").strip(), "flag": "ok" if name else "missing"},
             "auth": {"v": mid or "", "flag": "ok" if mid else "missing"},      # member ID (no auth # on EyeMed)
             "dos": dos, "hcodes": hx,
             "cpt_code": {"v": code, "flag": "ok" if best >= 90 else "warn" if best >= 70 else "missing"},
@@ -1764,8 +1788,8 @@ def status(cid):
         fields.append({"label": lbl, "flag": "warn" if (f == "missing" and k not in need_paper) else f})
     return jsonify(status="done", dependent=bool((d.get("dependent") or {}).get("v")), fields=fields)
 
-CHECKABLE_EYEMED = [("auth", "Member ID"), ("dos", "Date of service"), ("cpt_code", "Exam code"), ("hcodes", "Dx"),
-                    ("copay", "Copay"), ("gender", "Patient sex"), ("patient_dob", "Patient DOB")]
+CHECKABLE_EYEMED = [("name", "Patient"), ("auth", "Member ID"), ("dos", "Date of service"), ("hcodes", "Dx (first is used)"),
+                    ("location", "Location")]
 CHECKABLE = [("auth", "Auth #"), ("dependent", "Type"), ("dos", "Date of service"), ("insured_dob", "Holder DOB"),
              ("hcodes", "Dx"), ("copay", "Copay"), ("gender", "Patient sex"), ("insured_gender", "Holder sex")]
 
@@ -1795,6 +1819,11 @@ def _field_view(d, k):
         view.update(kind="money", value=f"${v}" if v not in (None, "") else "")
     elif k in ("gender", "insured_gender"):
         view.update(kind="pick", value=v or "", choices=["M", "F"])
+    elif k == "location":
+        offs = em_offices() or ([v] if v else [])
+        view.update(kind="pick", value=v or "", choices=offs)
+    elif k == "name":
+        view.update(kind="text", value=v or "")
     return view
 
 @app.get("/details/<int:cid>")
@@ -1846,6 +1875,10 @@ def _clean_fix(k, v):
     if k == "copay":
         m = re.match(r"^\$?\s*(\d{1,4})(?:\.(\d{1,2}))?$", v)
         return f"{int(m.group(1))}.{(m.group(2) or '0').ljust(2, '0')}" if m else None
+    if k == "location":
+        return v if v and (v in em_offices() or not em_offices()) else None
+    if k == "name":
+        return v[:60] if len(v) >= 2 else None
     if k in ("gender", "insured_gender"):
         return v.upper()[:1] if v.upper()[:1] in ("M", "F") else None
     if k == "dependent":
@@ -1982,7 +2015,7 @@ def api_next():
         return jsonify(claim=None, left=left, app_version=VERSION, script_version=SCRIPT_VERSION)
     d = row_dict(r)["data"]
     g = lambda k, dflt="": (d.get(k) or {}).get("v", dflt)
-    labels = ({"auth": "Member ID", "dos": "Date of service", "cpt_code": "Exam code", "hcodes": "Dx"} if d.get("plan") == "eyemed" else
+    labels = ({"auth": "Member ID", "dos": "Date of service", "hcodes": "Dx", "location": "Location"} if d.get("plan") == "eyemed" else
               {"auth": "Auth #", "dependent": "Self or Dependent", "dos": "Date of service", "gender": "Sex", "hcodes": "Dx", "copay": "Copay"})
     if g("dependent", False):
         labels["insured_dob"] = "Insured DOB"
@@ -2008,7 +2041,8 @@ def api_next():
     return jsonify(left=left, app_version=VERSION, script_version=SCRIPT_VERSION, claim={"id": r["id"], "confirmed": bool(d.get("confirmed")), "check": check, "auth": g("auth"), "dos": g("dos"), "gender": g("gender"),
                           "hcodes": g("hcodes", []), "copay": g("copay"), "dependent": bool(g("dependent", False)),
                           "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": cpt_lines(d.get("plan", "vsp")), "plan": d.get("plan", "vsp"),
-                          "exam_code": g("cpt_code"), "patient_dob": g("patient_dob"), "location": getattr(config, "EYEMED_LOCATION", "") or d.get("location", ""),
+                          "patient_dob": g("patient_dob"), "name": g("name"),
+                          "location": getattr(config, "EYEMED_LOCATION", "") or (g("location") if isinstance(d.get("location"), dict) else d.get("location", "")),
                           "npi": getattr(config, "RENDERING_NPI", ""), "tax_id_type": getattr(config, "TAX_ID_TYPE", "EIN")})
 
 @app.get("/api/crop/<int:cid>/<field>")
@@ -2247,6 +2281,14 @@ def _script_version():
     except OSError:
         return ""
 SCRIPT_VERSION = _script_version()
+
+@app.post("/api/eyemed/locations")
+@local_only
+def api_em_locations():
+    locs = [str(x)[:120] for x in (request.get_json(silent=True) or {}).get("locations", []) if str(x).strip()][:20]
+    if locs and locs != em_offices():
+        json.dump(locs, open(EM_LOC_FILE, "w"))
+    return jsonify(ok=True)
 
 @app.get("/eyemed-prefill.user.js")
 def userscript_eyemed():

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.1
+// @version      1.2
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -97,6 +97,7 @@
     if (s === 'location') {
       const sel = $('#selectedLocIdx'), want = norm(c.location);
       const opts = [...sel.options].filter(o => o.value !== '');
+      api('POST', '/api/eyemed/locations', { locations: opts.map(o => o.text.trim()) }).catch(() => {});   // phone's office list
       let best = null, score = 0;
       for (const o of opts) {                     // most matching characters from the start of the address
         const t = norm(o.text); let k = 0;
@@ -118,12 +119,11 @@
     }
     if (s === 'codes') {
       const miss = [];
-      const code = c.exam_code || '92004';
+      const code = ((c.cpt || [])[0] || {}).code || '92004';     // same exam for everyone, like VSP
       if (!pickOption($('#selectedExamType'), t => t.includes(`(${code})`))) miss.push('Exam');
       if (!pickOption($('#selectedRefractionCode'), t => /92015.*Basic/i.test(t))) miss.push('Refraction');
       const dx = c.hcodes || [];
       if (!dx.length || !pickOption($('#selectedDiagnosisCode'), t => t.startsWith(dx[0] + ' '))) miss.push('Primary Diagnosis');
-      if (dx.length > 1) setVal($('#otherDiagnosisCodes'), dx.slice(1).join(','));
       pickOption($('#diseaseReporting'), t => t === 'No');
       if (miss.length) return [`Couldn't fill: ${miss.join(', ')}. Fix them, then click Next Page.`, false];
       setTimeout(() => $('#nextPageButton').click(), 300); return ['Codes filled…', true];
@@ -134,7 +134,7 @@
       const miss = [];
       $$('input[name^="ucItems"][name$=".charges"]').forEach(inp => {
         const lab = (document.querySelector(`label[for="${inp.id}"]`) || inp.closest('tr') || {}).innerText || '';
-        const v = /exam/i.test(lab) ? (fee(c.exam_code) || fee('92004') || (c.cpt[0] || {}).fee)
+        const v = /exam/i.test(lab) ? ((c.cpt || [])[0] || {}).fee
                 : /refraction/i.test(lab) ? fee('92015') : '';
         if (v) setVal(inp, v); else miss.push(lab.trim().split('\n')[0] || 'a charge');
       });
@@ -171,10 +171,11 @@
     R('q').textContent = left == null ? '' : `${left} EyeMed waiting`;
     const c = claim;
     R('bd').innerHTML = c ? `<dl>
+        <dt>Patient</dt><dd>${esc(c.name) || '?'}</dd>
         <dt>Member ID</dt><dd class="${lvl('auth')}">${esc(c.auth) || '?'}</dd>
         <dt>Service</dt><dd class="${lvl('dos')}">${esc(c.dos) || '?'}</dd>
-        <dt>Exam</dt><dd class="${lvl('cpt_code')}">${esc(c.exam_code) || '?'} + 92015</dd>
-        <dt>Dx</dt><dd class="${lvl('hcodes')}">${esc((c.hcodes || []).join(', ')) || '?'}</dd></dl>
+        <dt>Dx</dt><dd class="${lvl('hcodes')}">${esc((c.hcodes || [])[0]) || '?'}</dd>
+        <dt>Location</dt><dd class="${lvl('location')}">${esc(c.location) || '?'}</dd></dl>
         <button class="go" id="go">Fill this claim <small>(F2)</small></button>
         <div class="links"><button id="view">View scan</button><button id="skip">Skip</button><button id="billed" class="billed">Billed ✓ · next</button></div>`
       : '<div class="msg">No EyeMed claims waiting. Scan some with the phone.</div>';

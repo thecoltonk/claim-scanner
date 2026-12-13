@@ -199,7 +199,7 @@ async function showCheck(id) {
       h = `<div class="chips">${f.choices.map(c => `<button class="chip ${c === cur ? 'on' : ''}" data-v="${esc(c)}" style="flex:1">${esc(c)}</button>`).join('')}</div>`;
     } else {
       h = (f.choices || []).length > 1 ? `<div class="chips">${f.choices.map(c => `<button class="chip ${c === cur ? 'on' : ''}" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '';
-      h += `<div class="in"><input inputmode="${f.kind === 'money' ? 'decimal' : 'numeric'}" placeholder="${f.kind === 'money' ? '0.00' : 'Auth #'}" autocomplete="off"><button class="use">Use</button></div>`;
+      h += `<div class="in"><input inputmode="${f.kind === 'money' ? 'decimal' : f.kind === 'text' ? 'text' : 'numeric'}" placeholder="${f.kind === 'money' ? '0.00' : esc(f.label)}" autocomplete="off"><button class="use">Use</button></div>`;
     }
     return `<div class="ed">${h}<button class="flag">Can't tell, flag it for eClaim</button></div>`;
   };
