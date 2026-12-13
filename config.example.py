@@ -43,3 +43,6 @@ GENDER_SURE = 0.95
 # Local AI (LM Studio on the gaming PC) for the handwritten fields. "" = off.
 # Give the gaming PC a fixed IP (DHCP reservation) so this doesn't change.
 AI_URL = ""                    # e.g. "http://192.168.0.50:1234" (LM Studio) or "http://127.0.0.1:1234"
+
+# EyeMed: location to pick on claims.eyemedvisioncare.com (part of its address). Blank = use the one printed on the form.
+EYEMED_LOCATION = ""

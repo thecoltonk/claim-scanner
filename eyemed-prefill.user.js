@@ -1,0 +1,197 @@
+// ==UserScript==
+// @name         EyeMed Prefill (Claim Scanner)
+// @namespace    claim-scanner
+// @version      1.0
+// @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
+// @match        https://claims.eyemedvisioncare.com/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      127.0.0.1
+// @updateURL    http://127.0.0.1:5000/eyemed-prefill.user.js
+// @downloadURL  http://127.0.0.1:5000/eyemed-prefill.user.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  const API = 'http://127.0.0.1:5000';
+  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+  const norm = t => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  function api(method, path, body) {
+    return new Promise((ok, bad) => GM_xmlhttpRequest({
+      method, url: API + path, data: body ? JSON.stringify(body) : undefined,
+      headers: { 'Content-Type': 'application/json' }, timeout: 8000,
+      onload: r => { try { ok(JSON.parse(r.responseText)); } catch (e) { bad(new Error('Claim Scanner sent something odd')); } },
+      onerror: () => bad(new Error("Can't reach Claim Scanner. Is it running?")),
+      ontimeout: () => bad(new Error("Can't reach Claim Scanner. Is it running?")),
+    }));
+  }
+
+  // ---- form helpers (plain server pages: set the value, fire change) ----
+  function setVal(el, v) {
+    if (!el) return false;
+    el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  function pickOption(sel, test) {
+    if (!sel) return false;
+    const o = [...sel.options].find(o => o.value !== '' && test(o.text.trim()));
+    return o ? setVal(sel, o.value) : false;
+  }
+  const press = name => { const b = $(`input[type=submit][name="${name}"]`); if (b) { setTimeout(() => b.click(), 250); return true; } return false; };
+
+  // ---- which page are we on? ----
+  function step() {
+    if ($('#submitClaimButton')) return 'review';
+    if ($('#patientAccNumber')) return 'charges';
+    if ($('#selectedExamType')) return 'codes';
+    if ($('input[name="selectedEligibilityServiceType"]')) return 'eligibility';
+    if ($('#selectedLocIdx')) return 'location';
+    if ($('#providerSelect')) return 'provider';
+    if ($$('a[href*="getFacetsMemberDetails"]').length) return 'results';
+    if ($('#memberId') && $('#dateOfService')) return 'search';
+    return 'other';
+  }
+
+  // ---- what each page does; returns a message, and whether to keep going ----
+  function run(c) {
+    const s = step();
+    if (s === 'search') {
+      setVal($('#memberId'), c.auth); setVal($('#dateOfService'), c.dos);
+      if (!c.auth) return ['No member ID on this claim: type it in, then press F2 again.', false];
+      press('_eventId_search'); return ['Searching…', true];
+    }
+    if (s === 'results') {
+      const links = $$('a[href*="getFacetsMemberDetails"]');
+      if (links.length !== 1) return [`${links.length} members found: click the right one, then press F2.`, false];
+      setTimeout(() => links[0].click(), 250); return ['Opening the member…', true];
+    }
+    if (s === 'provider') {
+      const sel = $('#providerSelect');
+      if (!pickOption(sel, t => /NPI/i.test(t))) return ["Couldn't pick the provider: pick one, then F2.", false];
+      press('_eventId_setProvider'); return ['Provider selected…', true];
+    }
+    if (s === 'location') {
+      const sel = $('#selectedLocIdx'), want = norm(c.location);
+      const opts = [...sel.options].filter(o => o.value !== '');
+      let best = null, score = 0;
+      for (const o of opts) {                     // most matching characters from the start of the address
+        const t = norm(o.text); let k = 0;
+        while (k < Math.min(t.length, want.length) && t[k] === want[k]) k++;
+        if (k > score) { best = o; score = k; }
+      }
+      if (!best || score < 6) return ["Couldn't match the location from the form: pick it, then F2.", false];
+      setVal(sel, best.value); press('_eventId_checkEligibility'); return ['Checking eligibility…', true];
+    }
+    if (s === 'eligibility') {
+      const box = $$('input[name="selectedEligibilityServiceType"]').find(cb => {
+        const tr = cb.closest('tr');
+        return tr && [...tr.cells].some(td => td.innerText.trim() === 'Exam');
+      });
+      if (!box) return ["Couldn't find the Exam row: tick it, then press Submit Claim.", false];
+      if (![...box.closest('tr').cells].some(td => td.innerText.trim() === 'Yes')) return ['EyeMed says the exam is NOT eligible. Check this one by hand.', false];
+      if (!box.checked) box.click();
+      press('_eventId_submitClaim'); return ['Starting the claim…', true];
+    }
+    if (s === 'codes') {
+      const miss = [];
+      const code = c.exam_code || '92004';
+      if (!pickOption($('#selectedExamType'), t => t.includes(`(${code})`))) miss.push('Exam');
+      if (!pickOption($('#selectedRefractionCode'), t => /92015.*Basic/i.test(t))) miss.push('Refraction');
+      const dx = c.hcodes || [];
+      if (!dx.length || !pickOption($('#selectedDiagnosisCode'), t => t.startsWith(dx[0] + ' '))) miss.push('Primary Diagnosis');
+      if (dx.length > 1) setVal($('#otherDiagnosisCodes'), dx.slice(1).join(','));
+      pickOption($('#diseaseReporting'), t => t === 'No');
+      if (miss.length) return [`Couldn't fill: ${miss.join(', ')}. Fix them, then click Next Page.`, false];
+      setTimeout(() => $('#nextPageButton').click(), 300); return ['Codes filled…', true];
+    }
+    if (s === 'charges') {
+      const fee = code => ((c.cpt || []).find(l => l.code === code) || {}).fee;
+      setVal($('#patientAccNumber'), c.auth);     // the office has no account numbers: member ID
+      const miss = [];
+      $$('input[name^="ucItems"][name$=".charges"]').forEach(inp => {
+        const lab = (document.querySelector(`label[for="${inp.id}"]`) || inp.closest('tr') || {}).innerText || '';
+        const v = /exam/i.test(lab) ? (fee(c.exam_code) || fee('92004') || (c.cpt[0] || {}).fee)
+                : /refraction/i.test(lab) ? fee('92015') : '';
+        if (v) setVal(inp, v); else miss.push(lab.trim().split('\n')[0] || 'a charge');
+      });
+      if (miss.length) return [`Couldn't fill: ${miss.join(', ')}. Fill it, then click Next Page.`, false];
+      setTimeout(() => $('#nextPageButton').click(), 300); return ['Charges filled…', true];
+    }
+    if (s === 'review') return ['Review it, then click Submit Claim yourself. After that, Billed ✓ here.', false];
+    return ['Go to Member Search to start.', false];
+  }
+
+  // ---- panel ----
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647';
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `<style>
+    *{box-sizing:border-box}.card{width:300px;background:#fff;border:1px solid #c9d3dd;border-radius:6px;box-shadow:0 6px 24px rgba(16,42,67,.18);
+      font:13px/1.4 "Segoe UI",Roboto,Arial,sans-serif;color:#1f2933;overflow:hidden}
+    .hd{background:#00548f;color:#fff;padding:7px 12px;font-weight:600;display:flex}.hd span{margin-left:auto;font-weight:400;font-size:12px}
+    .bd{padding:10px 12px 12px}dl{display:grid;grid-template-columns:78px 1fr;gap:2px 8px;margin:0 0 10px}dt{color:#5f6b7a}dd{margin:0;font-weight:600}
+    dd.warn{color:#9a5b00}dd.warn::before{content:"⚠ "}dd.missing{color:#b3261e}dd.missing::before{content:"✗ "}
+    .go{width:100%;height:36px;border:0;border-radius:4px;background:#00548f;color:#fff;font-size:14px;font-weight:600;font-family:inherit;cursor:pointer}
+    .go:hover{background:#003f6b}.go:disabled{background:#d5dce4;color:#5f6b7a}
+    .links{display:flex;gap:14px;margin-top:8px;font-size:12px}.links button{background:none;border:0;padding:0;color:#00548f;cursor:pointer;font:inherit}
+    .links .billed{color:#1e7b34;font-weight:600;margin-left:auto}
+    .msg{margin-top:8px;font-size:12px;color:#5f6b7a;min-height:16px}</style>
+    <div class="card"><div class="hd">EyeMed claim<span id="q"></span></div><div class="bd" id="bd"></div></div>`;
+  document.body.appendChild(host);
+  const R = id => root.getElementById(id);
+  const esc = t => String(t ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+  let claim = null, left = null, msg = '';
+  const lvl = f => { const x = ((claim && claim.check) || []).find(k => k.field === f); return x ? x.level : ''; };
+  function render() {
+    R('q').textContent = left == null ? '' : `${left} EyeMed waiting`;
+    const c = claim;
+    R('bd').innerHTML = c ? `<dl>
+        <dt>Member ID</dt><dd class="${lvl('auth')}">${esc(c.auth) || '?'}</dd>
+        <dt>Service</dt><dd class="${lvl('dos')}">${esc(c.dos) || '?'}</dd>
+        <dt>Exam</dt><dd class="${lvl('cpt_code')}">${esc(c.exam_code) || '?'} + 92015</dd>
+        <dt>Dx</dt><dd class="${lvl('hcodes')}">${esc((c.hcodes || []).join(', ')) || '?'}</dd></dl>
+        <button class="go" id="go">Fill this claim <small>(F2)</small></button>
+        <div class="links"><button id="view">View scan</button><button id="skip">Skip</button><button id="billed" class="billed">Billed ✓ · next</button></div>`
+      : '<div class="msg">No EyeMed claims waiting. Scan some with the phone.</div>';
+    if (c) {
+      R('go').onclick = go;
+      R('view').onclick = () => window.open(`${API}/scan/${c.id}`, '_blank');
+      R('skip').onclick = async () => { await api('POST', `/api/skip/${c.id}`); stop(); claim = null; await next(); };
+      R('billed').onclick = async () => { await api('POST', `/api/done/${c.id}`, {}); stop(); claim = null; say('Billed. Next one loaded.'); await next(); };
+    }
+    R('bd').insertAdjacentHTML('beforeend', `<div class="msg" id="msg">${esc(msg)}</div>`);
+  }
+  function say(m) { msg = m; const el = R('msg'); if (el) el.textContent = m; }
+  const stop = () => GM_setValue('em_auto', null);
+
+  function go() {                                 // start (or continue) the chain
+    if (!claim) return;
+    GM_setValue('em_auto', { id: claim.id, t: Date.now() });
+    const [m, more] = run(claim); say(m);
+    if (!more) stop();
+  }
+
+  async function next() {
+    try {
+      const j = await api('GET', '/api/next?plan=eyemed');
+      left = j.left; if (!claim || (j.claim && j.claim.id === claim.id)) claim = j.claim;
+    } catch (e) { say(e.message); }
+    render();
+  }
+
+  document.addEventListener('keydown', e => { if (e.key === 'F2' && !e.repeat) { e.preventDefault(); go(); } }, true);
+
+  (async () => {
+    await next();
+    const a = GM_getValue('em_auto', null);       // a page in the chain just loaded: keep going
+    if (claim && a && a.id === claim.id && Date.now() - a.t < 300000 && step() !== 'other') {
+      setTimeout(() => { GM_setValue('em_auto', { id: claim.id, t: Date.now() }); const [m, more] = run(claim); say(m); if (!more) stop(); }, 400);
+    }
+    setInterval(next, 6000);
+  })();
+})();

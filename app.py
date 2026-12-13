@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-13.2"
+VERSION = "2026-12-13.3"
 
 try:
     import pillow_heif
@@ -1037,6 +1037,7 @@ def parse_eyemed(boxes, h):
         dos["flag"] = "warn" if dos.get("flag") == "ok" and not dos.get("hw") else dos.get("flag", "warn")
     if printed:
         dos["printed"] = printed
+    loc = value_near(boxes, ["location"], lambda t: t.strip(" :") if re.search(r"\d{3,}", t) and len(t) > 10 else None)
     top = [b for b in boxes if (b["y1"] + b["y2"]) / 2 < y1]      # printed Member Details block only
     mid = value_near(top, ["member id"], parse_member_id)
     dob = value_near(top, ["date of birth"], parse_date_any)
@@ -1057,7 +1058,7 @@ def parse_eyemed(boxes, h):
             break
     hx = guess_hcodes(hw, -1)
     lines = [[b["x1"], b["y1"], b["x2"], b["y2"], 0.0] for b in hw]
-    return {"plan": "eyemed",
+    return {"plan": "eyemed", "location": loc or "",
             "auth": {"v": mid or "", "flag": "ok" if mid else "missing"},      # member ID (no auth # on EyeMed)
             "dos": dos, "hcodes": hx,
             "cpt_code": {"v": code, "flag": "ok" if best >= 90 else "warn" if best >= 70 else "missing"},
@@ -1981,7 +1982,8 @@ def api_next():
         return jsonify(claim=None, left=left, app_version=VERSION, script_version=SCRIPT_VERSION)
     d = row_dict(r)["data"]
     g = lambda k, dflt="": (d.get(k) or {}).get("v", dflt)
-    labels = {"auth": "Auth #", "dependent": "Self or Dependent", "dos": "Date of service", "gender": "Sex", "hcodes": "Dx", "copay": "Copay"}
+    labels = ({"auth": "Member ID", "dos": "Date of service", "cpt_code": "Exam code", "hcodes": "Dx"} if d.get("plan") == "eyemed" else
+              {"auth": "Auth #", "dependent": "Self or Dependent", "dos": "Date of service", "gender": "Sex", "hcodes": "Dx", "copay": "Copay"})
     if g("dependent", False):
         labels["insured_dob"] = "Insured DOB"
         labels["insured_gender"] = "Insured sex"
@@ -2006,6 +2008,7 @@ def api_next():
     return jsonify(left=left, app_version=VERSION, script_version=SCRIPT_VERSION, claim={"id": r["id"], "confirmed": bool(d.get("confirmed")), "check": check, "auth": g("auth"), "dos": g("dos"), "gender": g("gender"),
                           "hcodes": g("hcodes", []), "copay": g("copay"), "dependent": bool(g("dependent", False)),
                           "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": cpt_lines(d.get("plan", "vsp")), "plan": d.get("plan", "vsp"),
+                          "exam_code": g("cpt_code"), "location": getattr(config, "EYEMED_LOCATION", "") or d.get("location", ""),
                           "npi": getattr(config, "RENDERING_NPI", ""), "tax_id_type": getattr(config, "TAX_ID_TYPE", "EIN")})
 
 @app.get("/api/crop/<int:cid>/<field>")
@@ -2155,6 +2158,7 @@ a{color:var(--blue)}ul{margin:0;padding-left:18px}li{margin:4px 0}
    <li><a href="/stats" target="_blank">Accuracy stats</a></li>
    <li><a href="/review" target="_blank">Review queue</a></li>
    <li><a href="/eclaim-prefill.user.js">Install / update the eClaim panel</a> <span class="m">(open in Firefox with Tampermonkey)</span></li>
+   <li><a href="/eyemed-prefill.user.js">Install / update the EyeMed panel</a></li>
    <li>Settings: <span class="m">{folder}config.py</span> (edit, then Quit and reopen)</li>
    <li>Log: <span class="m">{folder}claim-scanner.log</span></li></ul></div>
  </div>
@@ -2243,6 +2247,11 @@ def _script_version():
     except OSError:
         return ""
 SCRIPT_VERSION = _script_version()
+
+@app.get("/eyemed-prefill.user.js")
+def userscript_eyemed():
+    """The EyeMed claims-site panel. Tampermonkey checks here for updates."""
+    return send_file(os.path.join(RES, "eyemed-prefill.user.js"), mimetype="text/javascript", max_age=0)
 
 @app.get("/eclaim-prefill.user.js")
 def userscript():
