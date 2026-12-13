@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-11-10.1"
+VERSION = "2026-12-13.1"
 
 try:
     import pillow_heif
@@ -974,6 +974,22 @@ def add_rereads(path, boxes, h):
             elif looks_dx or re.search(r"\d{2}\s*[.,]\s*\d", t):   # the Dx line ("H52.13 myopia")
                 b["alts"] = reread(img, b)
 
+PLANS = {"eyemed": ["eyemed"], "spectera": ["spectera"]}   # anything else is treated as VSP (the original form)
+PLAN_NAMES = {"vsp": "VSP", "eyemed": "EyeMed", "spectera": "Spectera"}
+
+def guess_plan(boxes):
+    """Which insurance printed this form: its name is on the page (EyeMed, Spectera); default VSP."""
+    for plan, keys in PLANS.items():
+        for b in boxes:
+            t = b["t"].lower().replace(" ", "")
+            if any(k in t or (len(t) >= len(k) and fuzz.partial_ratio(k, t) >= 85) for k in keys):
+                return plan
+    return "vsp"
+
+def cpt_lines(plan):
+    """Codes/fees for a plan: config.CPT_LINES_BY_PLAN["eyemed"] if set, else the normal CPT_LINES."""
+    return (getattr(config, "CPT_LINES_BY_PLAN", {}) or {}).get(plan) or config.CPT_LINES
+
 def parse(boxes, h):
     # Measure the handwritten cutoff on the page itself (where text is), not the whole photo
     cut = handwriting_cut(boxes, h)
@@ -990,7 +1006,7 @@ def parse(boxes, h):
     return {"auth": guess_auth(boxes, cut), "gender": guess_gender(boxes),
             "hcodes": guess_hcodes(hw, cut), "dos": dos, "copay": guess_copay(boxes),
             "dependent": dependent, "insured_dob": insured_dob, "insured_gender": insured_gender,
-            "zone": {"cut": cut, "end": end},
+            "zone": {"cut": cut, "end": end}, "plan": guess_plan(boxes),
             "raw": [b["t"] + (f"   [re-read: {' | '.join(b['alts'][:6])}]" if b.get("alts") else "") for b in boxes]}
 
 # ---------------- constrained reading ----------------
@@ -1421,7 +1437,7 @@ def worker():
             STATE["last"] = T
             print(f"  scan {cid}: {sum(T.values()):.1f}s (" + ", ".join(f"{k} {v}s" for k, v in T.items()) + ")")
             labels_seen = sum(1 for lab in ALL_LABELS if any(label_hit(b["t"], [lab]) for b in boxes))
-            if not auth_of(data) and labels_seen < 3:     # no auth # and hardly any VSP labels: not a form
+            if not auth_of(data) and labels_seen < 3 and data.get("plan", "vsp") == "vsp":   # no auth #, hardly any labels: not a form
                 if os.path.exists(cl["img"]):
                     os.remove(cl["img"])
                 update(cid, status="notform", img="", data={})
@@ -1696,7 +1712,7 @@ def details(cid):
         if k in ("insured_dob", "insured_gender") and not dep:
             continue
         out.append(dict(_field_view(d, k), label=lbl))
-    return jsonify(fields=out)
+    return jsonify(fields=out, plan=PLAN_NAMES.get(d.get("plan", "vsp"), "VSP"))
 
 def _clean_fix(k, v):
     """Validate a value typed/picked on the phone. Returns the stored form, or None if it doesn't make sense."""
@@ -1855,8 +1871,10 @@ def api_claim(cid):
 @app.get("/api/next")
 @local_only
 def api_next():
+    plan = request.args.get("plan", "vsp")           # the eClaim panel only ever gets VSP claims
     with db() as c:
-        r = c.execute("SELECT * FROM claims WHERE status='ready' ORDER BY created, id LIMIT 1").fetchone()
+        r = c.execute("SELECT * FROM claims WHERE status='ready' AND COALESCE(json_extract(data, '$.plan'), 'vsp') = ? "
+                      "ORDER BY created, id LIMIT 1", (plan,)).fetchone()
         left = c.execute("SELECT COUNT(*) FROM claims WHERE status IN ('ready','processing')").fetchone()[0]
     if not r:
         return jsonify(claim=None, left=left, app_version=VERSION, script_version=SCRIPT_VERSION)
@@ -1886,7 +1904,7 @@ def api_next():
         check = [x for x in check if x["level"] == "missing"]
     return jsonify(left=left, app_version=VERSION, script_version=SCRIPT_VERSION, claim={"id": r["id"], "confirmed": bool(d.get("confirmed")), "check": check, "auth": g("auth"), "dos": g("dos"), "gender": g("gender"),
                           "hcodes": g("hcodes", []), "copay": g("copay"), "dependent": bool(g("dependent", False)),
-                          "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": config.CPT_LINES,
+                          "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": cpt_lines(d.get("plan", "vsp")), "plan": d.get("plan", "vsp"),
                           "npi": getattr(config, "RENDERING_NPI", ""), "tax_id_type": getattr(config, "TAX_ID_TYPE", "EIN")})
 
 @app.get("/api/crop/<int:cid>/<field>")

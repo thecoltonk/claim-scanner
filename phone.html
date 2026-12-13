@@ -178,7 +178,8 @@ function fmtDate(raw) {                       // digits only (iPhone number pad)
 }
 async function showCheck(id) {
   let fields = [];
-  try { fields = (await (await fetch('/details/' + id + location.search)).json()).fields || []; } catch (e) {}
+  let plan = 'VSP';
+  try { const j = await (await fetch('/details/' + id + location.search)).json(); fields = j.fields || []; plan = j.plan || 'VSP'; } catch (e) {}
   const fix = {}, wrong = new Set();
   let open = null;
   const shown = f => !(f.field in fix) ? f.value
@@ -250,7 +251,7 @@ async function showCheck(id) {
     }
     $('list').className = ''; $('stage').classList.remove('checking'); claimNo++; scanNext();
   };
-  screen('good', '✓', `Claim ${claimNo}: check it against the paper`, 'Tap a field to fix it.', ['All correct · Scan next', next]);
+  screen('good', '✓', `Claim ${claimNo} · ${plan}: check it against the paper`, 'Tap a field to fix it.', ['All correct · Scan next', next]);
   $('stage').classList.add('checking');
   $('list').className = 'on';
   render();
