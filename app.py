@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-13.3"
+VERSION = "2026-12-13.4"
 
 try:
     import pillow_heif
@@ -2008,7 +2008,7 @@ def api_next():
     return jsonify(left=left, app_version=VERSION, script_version=SCRIPT_VERSION, claim={"id": r["id"], "confirmed": bool(d.get("confirmed")), "check": check, "auth": g("auth"), "dos": g("dos"), "gender": g("gender"),
                           "hcodes": g("hcodes", []), "copay": g("copay"), "dependent": bool(g("dependent", False)),
                           "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": cpt_lines(d.get("plan", "vsp")), "plan": d.get("plan", "vsp"),
-                          "exam_code": g("cpt_code"), "location": getattr(config, "EYEMED_LOCATION", "") or d.get("location", ""),
+                          "exam_code": g("cpt_code"), "patient_dob": g("patient_dob"), "location": getattr(config, "EYEMED_LOCATION", "") or d.get("location", ""),
                           "npi": getattr(config, "RENDERING_NPI", ""), "tax_id_type": getattr(config, "TAX_ID_TYPE", "EIN")})
 
 @app.get("/api/crop/<int:cid>/<field>")

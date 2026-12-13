@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.0
+// @version      1.1
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -43,6 +43,12 @@
   }
   const press = name => { const b = $(`input[type=submit][name="${name}"]`); if (b) { setTimeout(() => b.click(), 250); return true; } return false; };
 
+  // Member search opens on Name search: find the switch to Member ID search (link, tab, radio or button)
+  const idTab = () => $$('a, button, input[type=submit], input[type=radio], input[type=button], [role=tab], li, label')
+    .find(e => /^\s*(search\s*by\s*)?member\s*id\b/i.test(e.innerText || e.value || (e.labels && e.labels[0] && e.labels[0].innerText) || '')
+               && !e.closest('table'));
+  const digits = t => String(t || '').replace(/\D/g, '');
+
   // ---- which page are we on? ----
   function step() {
     if ($('#submitClaimButton')) return 'review';
@@ -53,6 +59,7 @@
     if ($('#providerSelect')) return 'provider';
     if ($$('a[href*="getFacetsMemberDetails"]').length) return 'results';
     if ($('#memberId') && $('#dateOfService')) return 'search';
+    if (idTab()) return 'namesearch';
     return 'other';
   }
 
@@ -64,9 +71,22 @@
       if (!c.auth) return ['No member ID on this claim: type it in, then press F2 again.', false];
       press('_eventId_search'); return ['Searching…', true];
     }
+    if (s === 'namesearch') {
+      const t = idTab(); t.click();
+      setTimeout(() => { if (step() === 'search') { const [m, more] = run(c); say(m); if (!more) stop(); } }, 600);
+      return ['Switching to Member ID search…', true];
+    }
     if (s === 'results') {
-      const links = $$('a[href*="getFacetsMemberDetails"]');
-      if (links.length !== 1) return [`${links.length} members found: click the right one, then press F2.`, false];
+      let links = $$('a[href*="getFacetsMemberDetails"]');
+      if (links.length > 1 && c.patient_dob) {       // same member ID for the family: the DOB tells who the patient is
+        const want = digits(c.patient_dob), short = want.slice(0, 4) + want.slice(6);
+        const byDob = links.filter(a => {
+          const d = digits((a.closest('tr') || {}).innerText);
+          return d.includes(want) || d.includes(short);
+        });
+        if (byDob.length) links = byDob;
+      }
+      if (links.length !== 1) return [`${links.length} members found${c.patient_dob ? ' with that DOB' : ' (no DOB from the scan)'}: click the right one, then press F2.`, false];
       setTimeout(() => links[0].click(), 250); return ['Opening the member…', true];
     }
     if (s === 'provider') {
