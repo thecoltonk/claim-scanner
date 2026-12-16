@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.3"
+VERSION = "2026-12-15.4"
 
 try:
     import pillow_heif
@@ -1042,16 +1042,29 @@ def em_offices():
         return []
 
 def em_match_office(text):
-    """The office (from EyeMed's dropdown) whose address matches what's printed on the form."""
+    """The office (from EyeMed's dropdown) most like what's printed on the form, even if badly misread."""
     n = lambda t: re.sub(r"[^A-Z0-9]", "", str(t).upper())
-    want, best, score = n(text), "", 0
-    for o in em_offices():
-        k = 0
-        while k < min(len(want), len(n(o))) and want[k] == n(o)[k]:
-            k += 1
-        if k > score:
-            best, score = o, k
-    return best if score >= 6 else ""
+    want = n(text)
+    if len(want) < 4:
+        return ""
+    scored = sorted(((max(fuzz.ratio(want, n(o)), fuzz.partial_ratio(want[:16], n(o))), o) for o in em_offices()), reverse=True)
+    return scored[0][1] if scored and scored[0][0] >= 55 else ""
+
+def em_space_name(t):
+    """'JOHNDOE' -> 'JOHN DOE' using the first-name list; keeps names that already have spaces/commas."""
+    t = re.sub(r"\s+", " ", t or "").strip(" ,:")
+    if not t or " " in t or "," in t or not NAMES:
+        return t.replace(",", ", ").replace(",  ", ", ")
+    low, best = t.lower(), None
+    for i in range(2, len(t) - 1):                    # FIRSTLAST: longest known first name at the start
+        if low[:i] in NAMES and (best is None or i > best):
+            best = i
+    if best:
+        return f"{t[:best]} {t[best:]}"
+    for i in range(len(t) - 2, 1, -1):                # LASTFIRST: known first name at the end
+        if low[i:] in NAMES:
+            return f"{t[:i]} {t[i:]}"
+    return t
 
 def em_row(boxes, label, ok=lambda t: t):
     """EyeMed prints 2-column tables (label | value). Value = the text on the SAME row, right of the label
@@ -1118,7 +1131,7 @@ def parse_eyemed(boxes, h):
     if not hx.get("v"):                               # the doctor wrote it somewhere else on the page
         hx = guess_hcodes([b for b in boxes if not is_any_label(b["t"])], -1)
     lines = [[b["x1"], b["y1"], b["x2"], b["y2"], 0.0] for b in hw]
-    name = em_row(top, "Member Name", clean_name)
+    name = em_space_name(em_row(top, "Member Name", clean_name) or "")
     office = em_match_office(loc) if loc else ""
     return {"plan": "eyemed",
             "location": {"v": office or loc or "", "flag": "ok" if office else "warn" if loc else "missing"},

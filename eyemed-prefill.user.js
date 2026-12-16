@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.2
+// @version      1.3
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -98,13 +98,15 @@
       const sel = $('#selectedLocIdx'), want = norm(c.location);
       const opts = [...sel.options].filter(o => o.value !== '');
       api('POST', '/api/eyemed/locations', { locations: opts.map(o => o.text.trim()) }).catch(() => {});   // phone's office list
+      const grams = t => { const g = new Map(); for (let i = 0; i < t.length - 1; i++) g.set(t.slice(i, i + 2), (g.get(t.slice(i, i + 2)) || 0) + 1); return g; };
+      const sim = (a, b) => {                     // how alike two addresses are, 0..1, even with misread letters
+        const A = grams(a), B = grams(b); let both = 0;
+        for (const [k, n] of A) both += Math.min(n, B.get(k) || 0);
+        return 2 * both / Math.max(1, a.length + b.length - 2);
+      };
       let best = null, score = 0;
-      for (const o of opts) {                     // most matching characters from the start of the address
-        const t = norm(o.text); let k = 0;
-        while (k < Math.min(t.length, want.length) && t[k] === want[k]) k++;
-        if (k > score) { best = o; score = k; }
-      }
-      if (!best || score < 6) return ["Couldn't match the location from the form: pick it, then F2.", false];
+      for (const o of opts) { const v = sim(want, norm(o.text)); if (v > score) { best = o; score = v; } }
+      if (!best || score < 0.35) return ["Couldn't match the location from the form: pick it, then F2.", false];
       setVal(sel, best.value); press('_eventId_checkEligibility'); return ['Checking eligibility…', true];
     }
     if (s === 'eligibility') {
