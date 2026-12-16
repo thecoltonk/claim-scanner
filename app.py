@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.1"
+VERSION = "2026-12-15.2"
 
 try:
     import pillow_heif
@@ -1053,6 +1053,29 @@ def em_match_office(text):
             best, score = o, k
     return best if score >= 6 else ""
 
+def em_row(boxes, label, ok=lambda t: t):
+    """EyeMed prints 2-column tables (label | value). Value = the text on the SAME row, right of the label
+    (or after the colon in the label's own box). Rows are tight, so 'same row' means same line, nothing above/below."""
+    key = re.sub(r"[^a-z]", "", label.lower())
+    for b in sorted(boxes, key=lambda b: b["y1"]):
+        t = b["t"].strip()
+        lt = re.sub(r"[^a-z]", "", t.lower())
+        if not lt.startswith(key[:max(4, len(key) - 2)]) and fuzz.ratio(key, lt[:len(key)]) < 85:
+            continue
+        rest = t.split(":", 1)[1].strip() if ":" in t else ""
+        if rest and ok(rest):
+            return ok(rest)
+        cy, lh = (b["y1"] + b["y2"]) / 2, max(b["y2"] - b["y1"], 1)
+        row = sorted((c for c in boxes if c is not b and abs((c["y1"] + c["y2"]) / 2 - cy) < 0.45 * lh
+                      and c["x1"] > b["x2"] - lh), key=lambda c: c["x1"])
+        for c in row[:2]:
+            v = ok(c["t"].strip(" :"))
+            if v:
+                return v
+    return None
+
+ADDRESS = re.compile(r"^\s*\d{2,6}\s*[NSEW]\.?\s*\w")
+
 def parse_eyemed(boxes, h):
     hw, y1, y2 = eyemed_hw_zone(boxes, h)
     loose = lambda t: parse_date_any(t) or parse_date_any(re.sub(r"(\d{1,2}\s*/\s*\d{2})\s*(\d{4})", r"\1/\2", t))
@@ -1066,11 +1089,14 @@ def parse_eyemed(boxes, h):
         dos["flag"] = "warn" if dos.get("flag") == "ok" and not dos.get("hw") else dos.get("flag", "warn")
     if printed:
         dos["printed"] = printed
-    loc = value_near(boxes, ["location"], lambda t: t.strip(" :") if re.search(r"\d{3,}", t) and len(t) > 10 else None)
+    is_addr = lambda t: t if ADDRESS.match(t) and "NPI" not in t.upper() else None
+    loc = em_row(boxes, "Location", is_addr) or next((b["t"] for b in boxes if is_addr(b["t"])), None)
     top = [b for b in boxes if (b["y1"] + b["y2"]) / 2 < y1]      # printed Member Details block only
-    mid = value_near(top, ["member id"], parse_member_id)
-    dob = value_near(top, ["date of birth"], parse_date_any)
-    sex = value_near(top, ["gender"], parse_gender_word)
+    clean_name = lambda t: (re.sub(r"\s+", " ", t).strip(" ,:") if re.search(r"[A-Za-z]{2,}", t)
+                            and not re.search(r"\d{3,}|member|social|birth|address|phone|gender", t, re.I) else None)
+    mid = em_row(top, "Member ID", parse_member_id)
+    dob = em_row(top, "Date of Birth", parse_date_any)
+    sex = em_row(top, "Gender", parse_gender_word)
     # handwritten exam code (92004 / 92014 / S0620 / S0621): closest match on any handwritten line
     code, best = "", 0
     for b in hw:
@@ -1086,8 +1112,10 @@ def parse_eyemed(boxes, h):
         if copay:
             break
     hx = guess_hcodes(hw, -1)
+    if not hx.get("v"):                               # the doctor wrote it somewhere else on the page
+        hx = guess_hcodes([b for b in boxes if not is_any_label(b["t"])], -1)
     lines = [[b["x1"], b["y1"], b["x2"], b["y2"], 0.0] for b in hw]
-    name = value_near(top, ["member name"], parse_name)
+    name = em_row(top, "Member Name", clean_name)
     office = em_match_office(loc) if loc else ""
     return {"plan": "eyemed",
             "location": {"v": office or loc or "", "flag": "ok" if office else "warn" if loc else "missing"},
