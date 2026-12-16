@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.6"
+VERSION = "2026-12-15.7"
 
 try:
     import pillow_heif
@@ -1079,9 +1079,11 @@ def em_row(boxes, label, ok=lambda t: t):
         if rest and ok(rest):
             return ok(rest)
         cy, lh = (b["y1"] + b["y2"]) / 2, max(b["y2"] - b["y1"], 1)
-        row = sorted((c for c in boxes if c is not b and abs((c["y1"] + c["y2"]) / 2 - cy) < 0.45 * lh
-                      and c["x1"] > b["x2"] - lh), key=lambda c: c["x1"])
-        for c in row[:2]:
+        # closest line to the label's row (photos tilt a little), to the right of the label; the next row is ~1.1 lines away
+        row = sorted((c for c in boxes if c is not b and abs((c["y1"] + c["y2"]) / 2 - cy) < 0.8 * lh
+                      and c["x1"] > b["x2"] - lh),
+                     key=lambda c: abs((c["y1"] + c["y2"]) / 2 - cy) / lh + (c["x1"] - b["x2"]) / (25 * lh))
+        for c in row[:3]:
             for t in [c["t"]] + (c.get("alts") or []):        # the clean re-reads too ("D6/06/1949" -> "06/06/1949")
                 v = ok(t.strip(" :"))
                 if v:
@@ -1106,7 +1108,13 @@ def parse_eyemed(boxes, h):
     if printed:
         dos["printed"] = printed
     is_addr = lambda t: t if ADDRESS.match(t) and "NPI" not in t.upper() else None
-    loc = em_row(boxes, "Location", is_addr) or next((b["t"] for b in boxes if is_addr(b["t"])), None)
+    below = [b for b in boxes if (b["y1"] + b["y2"]) / 2 > y1]   # never the patient's Address row up top
+    loc = em_row(below, "Location", is_addr)
+    if not loc and em_offices():                     # row unreadable: the line below that best matches an office
+        n = lambda t: re.sub(r"[^A-Z0-9]", "", str(t).upper())
+        best = max(((fuzz.partial_ratio(n(o)[:14], n(b["t"])), b["t"]) for b in below for o in em_offices()
+                    if len(n(b["t"])) >= 8), default=(0, None))
+        loc = best[1] if best[0] >= 75 else None
     top = [b for b in boxes if (b["y1"] + b["y2"]) / 2 < y1]      # printed Member Details block only
     clean_name = lambda t: (re.sub(r"\s+", " ", t).strip(" ,:") if re.search(r"[A-Za-z]{2,}", t)
                             and not re.search(r"\d{3,}|member|social|birth|address|phone|gender", t, re.I) else None)
