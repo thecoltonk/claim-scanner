@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.5"
+VERSION = "2026-12-15.6"
 
 try:
     import pillow_heif
@@ -1632,10 +1632,8 @@ def worker():
                 update(cid, status="notform", img="", data={})
                 continue
             dup = duplicate_of(cid, auth_of(data))
-            if dup:                                   # same auth # already queued or billed -> don't queue it
-                if os.path.exists(cl["img"]):
-                    os.remove(cl["img"])
-                update(cid, status="duplicate", img="", data={"dup": dup})
+            if dup:                                   # same auth # already queued or billed -> held until the phone decides
+                update(cid, status="duplicate", data=dict(data, dup=dup))   # "Add it anyway" keeps it, else it's deleted
             else:
                 update(cid, status="ready", data=data)   # straight to the eClaim queue
         except Exception as e:
@@ -1650,6 +1648,8 @@ def _ai_prefetch(path, data):
 threading.Thread(target=worker, daemon=True).start()
 threading.Thread(target=_purge_loop, daemon=True).start()
 with db() as c:   # finish scans that were mid-read when the app closed; claims already read (and any phone fixes) stay as they are
+    for r in c.execute("SELECT id FROM claims WHERE status='duplicate'").fetchall():
+        delete_claim(r["id"])                            # duplicates nobody kept: gone (scan included)
     for r in c.execute("SELECT id FROM claims WHERE status IN ('processing','error') ORDER BY id").fetchall():
         c.execute("UPDATE claims SET status='processing', data='{}' WHERE id=?", (r["id"],))
         jobs.put(r["id"])
@@ -1848,9 +1848,7 @@ def status(cid):
     if cl["status"] == "processing":
         return jsonify(status="processing")
     if cl["status"] == "duplicate":
-        where = cl["data"].get("dup", "queue")
-        delete_claim(cid)
-        return jsonify(status="duplicate", where=where)
+        return jsonify(status="duplicate", where=cl["data"].get("dup", "queue"))   # kept until the phone says keep/delete
     if cl["status"] == "notform":
         delete_claim(cid)
         return jsonify(status="notform")
@@ -2145,6 +2143,18 @@ def api_crop(cid, field):
 @local_only
 def api_skip(cid):
     update(cid, created=time.time())                 # back of the line
+    return jsonify(ok=True)
+
+@app.post("/keep/<int:cid>")
+def phone_keep(cid):
+    """Phone: 'Add it anyway' on the already-scanned/billed screen."""
+    if not phone_ok():
+        abort(403)
+    cl = get_claim(cid)
+    if not cl or cl["status"] != "duplicate":
+        return jsonify(ok=False)
+    d = cl["data"]; d.pop("dup", None)
+    update(cid, status="ready", data=d)
     return jsonify(ok=True)
 
 @app.post("/delete/<int:cid>")

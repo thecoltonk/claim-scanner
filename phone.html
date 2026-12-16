@@ -276,11 +276,16 @@ function notForm() {
   screen('bad', '✗', 'No form found', "That didn't look like a VSP form, so nothing was added.", ['Scan again', () => retake(null)]);
   badSound();
 }
-function duplicate(where) {
+function duplicate(where, id) {
   mode = 'bad';
+  const drop = () => { fetch('/delete/' + id + location.search, {method: 'POST'}).catch(() => {}); scanNext(); };
+  const keep = async () => {                       // you know better: queue it anyway
+    try { await fetch('/keep/' + id + location.search, {method: 'POST'}); } catch (e) { return toast("Couldn't reach the laptop"); }
+    good(id);
+  };
   screen('bad', '✗', 'Already scanned', where === 'billed'
-         ? 'This auth # was already billed. Not added again.' : 'This auth # is already in the queue. Not added again.',
-         ['Scan next', () => scanNext()]);
+         ? 'This one looks already billed. Skipped unless you add it.' : 'This one is already in the queue. Skipped unless you add it.',
+         ['Scan next', drop], ['Add it anyway', keep]);
   badSound();
 }
 
@@ -400,7 +405,7 @@ async function check(id) {
     if (j.status !== 'processing') break;
     await new Promise(r => setTimeout(r, 400));
   }
-  if (j.status === 'duplicate') return duplicate(j.where);
+  if (j.status === 'duplicate') return duplicate(j.where, id);
   if (j.status === 'notform' || j.status === 'gone') return notForm();
   const missing = j.status === 'error' ? ['the page'] : (j.fields || []).filter(f => f.flag === 'missing').map(f => f.label);
   missing.length ? bad(id, missing.join(', ')) : good(id);
