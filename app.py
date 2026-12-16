@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-13.5"
+VERSION = "2026-12-15.1"
 
 try:
     import pillow_heif
@@ -138,7 +138,16 @@ def _purge_loop():
         time.sleep(3600)
 
 def auth_of(data):
-    return re.sub(r"\D", "", ((data or {}).get("auth") or {}).get("v", "") or "")
+    """The duplicate key. VSP: the auth #. EyeMed: the whole family shares one member ID, so it's
+    member ID + date of service + the patient (DOB, else name)."""
+    data = data or {}
+    num = re.sub(r"\D", "", (data.get("auth") or {}).get("v", "") or "")
+    if data.get("plan") != "eyemed" or not num:
+        return num
+    v = lambda k: (data.get(k) or {}).get("v", "") if isinstance(data.get(k), dict) else ""
+    who = re.sub(r"\D", "", v("patient_dob")) or re.sub(r"[^A-Z]", "", v("name").upper())
+    dos = re.sub(r"\D", "", v("dos"))
+    return f"EM{num}-{dos}-{who}"
 
 def duplicate_of(cid, auth):
     """'queue' if another scan in the queue has this auth #, 'billed' if it was already billed, else None"""
