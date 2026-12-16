@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.2"
+VERSION = "2026-12-15.3"
 
 try:
     import pillow_heif
@@ -1025,10 +1025,10 @@ def parse_gender_word(t):
 def eyemed_hw_zone(boxes, h):
     """Handwriting = lines that START in the right part of the page, between 'Service Eligibility' and the Provider table."""
     cy = lambda b: (b["y1"] + b["y2"]) / 2
-    top = [b for b, _, _ in label_boxes(boxes, ["service eligibility"])]
-    bot = [b for b, _, _ in label_boxes(boxes, ["provider", "date of service", "location"]) if len(b["t"].strip()) < 22]
-    y1 = min(cy(b) for b in top) if top else h * 0.25
-    y2 = min([cy(b) for b in bot if cy(b) > y1] or [h * 0.6])
+    bot = [b for b, _, _ in label_boxes(boxes, ["provider", "location"]) if len(b["t"].strip()) < 22]
+    y2 = min([cy(b) for b in bot if cy(b) > h * 0.3] or [h * 0.6])               # top of the Provider table
+    top = [cy(b) for b, _, _ in label_boxes(boxes, ["service eligibility", "benefit level"]) if cy(b) < y2]
+    y1 = max(top) if top else y2 - h * 0.3                                         # just under Member Details
     left, right = min(b["x1"] for b in boxes), max(b["x2"] for b in boxes)
     xcut = left + 0.55 * (right - left)
     return [b for b in boxes if y1 < cy(b) < y2 and b["x1"] > xcut], y1, y2
@@ -1069,9 +1069,10 @@ def em_row(boxes, label, ok=lambda t: t):
         row = sorted((c for c in boxes if c is not b and abs((c["y1"] + c["y2"]) / 2 - cy) < 0.45 * lh
                       and c["x1"] > b["x2"] - lh), key=lambda c: c["x1"])
         for c in row[:2]:
-            v = ok(c["t"].strip(" :"))
-            if v:
-                return v
+            for t in [c["t"]] + (c.get("alts") or []):        # the clean re-reads too ("D6/06/1949" -> "06/06/1949")
+                v = ok(t.strip(" :"))
+                if v:
+                    return v
     return None
 
 ADDRESS = re.compile(r"^\s*\d{2,6}\s*[NSEW]\.?\s*\w")
@@ -1080,7 +1081,9 @@ def parse_eyemed(boxes, h):
     hw, y1, y2 = eyemed_hw_zone(boxes, h)
     loose = lambda t: parse_date_any(t) or parse_date_any(re.sub(r"(\d{1,2}\s*/\s*\d{2})\s*(\d{4})", r"\1/\2", t))
     dosl = [(b, e) for b, e, _ in label_boxes(boxes, ["date of service"]) if len(b["t"].strip()) < 22]
-    printed = next((v for b, e in dosl for v in [value_from(boxes, b, e, loose)] if v), None)
+    printed = em_row(boxes, "Date of Service", loose)       # its own row only (not the "eligible as of" column)
+    if not printed:                                          # unreadable: the eligibility check is printed ~when billed
+        printed = datetime.now().strftime("%m/%d/%Y")
     dos = (dos_by_fit(hw, -1, printed, back=75, days=83, prior=0) if printed else None) or {"v": "", "flag": "missing"}
     dos.update(back=75, days=83)
     if dos.get("flag") == "missing" and printed:
@@ -1315,6 +1318,22 @@ def refine(path, data):
             v, margin, top = r
             hx.update(v=[v], flag="ok" if margin >= CTC_SURE["hcodes"] else "warn", via="ctc",
                       ctc={"margin": round(margin, 2), "top": top})
+    # EyeMed: always score the 4 codes against the handwriting ("1z.03 hyp" was too garbled for the quick match)
+    if data.get("plan") == "eyemed" and data.get("em_hw") and not (hx.get("v") and hx.get("flag") == "ok"):
+        words = {c: w for w, c in getattr(config, "H_CODE_WORDS", {}).items()}
+        cands = []
+        for c in config.H_CODES:
+            forms = {c, c.replace(".", ""), c.replace("H", "#")}
+            w = words.get(c, "")
+            for k in (3, 4, 5, len(w)):
+                if w and k <= len(w):
+                    forms |= {f"{c} {w[:k]}", f"{c}{w[:k]}"}
+            cands.append((c, forms))
+        r = pick(img, data["em_hw"], cands)
+        if r:
+            v, margin, top = r
+            data["hcodes"] = {"v": [v], "flag": "ok" if margin >= CTC_SURE["hcodes"] else "warn", "via": "ctc",
+                              "ctc": {"margin": round(margin, 2), "top": top}}
 
 # ---------------- local AI (LM Studio) as a second reader ----------------
 # Qwen3-VL on the gaming PC reads each handwritten field from a small crop, told what it's looking at.
