@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.8"
+VERSION = "2026-12-15.9"
 
 try:
     import pillow_heif
@@ -1037,11 +1037,19 @@ def eyemed_hw_zone(boxes, h):
 
 EM_LOC_FILE = os.path.join(BASE, "eyemed_locations.json")
 
+# The practice's offices that take EyeMed (as EyeMed's own dropdown lists them). The panel also saves EyeMed's
+# current list here when it reaches the location page; config.EYEMED_OFFICES overrides both.
+EM_DEFAULT_OFFICES = ["1825 W BELL RD, Phoenix, AZ, 850233415", "2080 E RIO SALADO PKWY, Tempe, AZ, 852884840",
+                      "4617 E BELL RD, Phoenix, AZ, 850322305"]
+
 def em_offices():
+    cfg = getattr(config, "EYEMED_OFFICES", None)
+    if cfg:
+        return list(cfg)
     try:
-        return json.load(open(EM_LOC_FILE))
+        return json.load(open(EM_LOC_FILE)) or EM_DEFAULT_OFFICES
     except Exception:
-        return []
+        return EM_DEFAULT_OFFICES
 
 def em_match_office(text):
     """The office (from EyeMed's dropdown) most like what's printed on the form, even if badly misread."""
@@ -1906,8 +1914,10 @@ def _field_view(d, k):
     elif k in ("gender", "insured_gender"):
         view.update(kind="pick", value=v or "", choices=["M", "F"])
     elif k == "location":
-        offs = em_offices() or ([v] if v else [])
-        view.update(kind="pick", value=v or "", choices=offs)
+        v = (v if v in em_offices() else em_match_office(v)) or v
+        if f.get("flag") == "warn" and v in em_offices():
+            view["flag"] = "ok"
+        view.update(kind="pick", value=v or "", choices=em_offices(), raw=v or "")
     elif k == "name":
         view.update(kind="text", value=v or "")
     return view
@@ -2128,7 +2138,7 @@ def api_next():
                           "hcodes": g("hcodes", []), "copay": g("copay"), "dependent": bool(g("dependent", False)),
                           "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": cpt_lines(d.get("plan", "vsp")), "plan": d.get("plan", "vsp"),
                           "patient_dob": g("patient_dob"), "name": g("name"),
-                          "location": getattr(config, "EYEMED_LOCATION", "") or (g("location") if isinstance(d.get("location"), dict) else d.get("location", "")),
+                          "location": getattr(config, "EYEMED_LOCATION", "") or em_match_office(g("location") if isinstance(d.get("location"), dict) else d.get("location", "")) or (g("location") if isinstance(d.get("location"), dict) else d.get("location", "")),
                           "npi": getattr(config, "RENDERING_NPI", ""), "tax_id_type": getattr(config, "TAX_ID_TYPE", "EIN")})
 
 @app.get("/api/crop/<int:cid>/<field>")
