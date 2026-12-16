@@ -53,7 +53,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.4"
+VERSION = "2026-12-15.5"
 
 try:
     import pillow_heif
@@ -1683,7 +1683,14 @@ def _updater_loop():
     time.sleep(5)
     while True:
         check_update()
-        time.sleep(6 * 3600)
+        UPD["checked"] = time.time()
+        time.sleep(600)                               # every 10 minutes, so new versions show up without a restart
+
+def update_soon():
+    """The home page is open: check now if the last check was over 2 minutes ago."""
+    if FROZEN and time.time() - UPD.get("checked", 0) > 120:
+        UPD["checked"] = time.time()
+        threading.Thread(target=check_update, daemon=True).start()
 
 def install_update(zip_path=None):
     """Download the new zip, unpack it beside the app, and hand off to a tiny script that waits for this app
@@ -2140,6 +2147,14 @@ def api_skip(cid):
     update(cid, created=time.time())                 # back of the line
     return jsonify(ok=True)
 
+@app.post("/delete/<int:cid>")
+def phone_delete(cid):
+    """Phone: throw this scan away (wrong form, bad photo). Not recorded as billed."""
+    if not phone_ok():
+        abort(403)
+    delete_claim(cid)
+    return jsonify(ok=True)
+
 @app.post("/api/delete/<int:cid>")
 @local_only
 def api_delete(cid):
@@ -2317,6 +2332,7 @@ def home():
 @app.get("/api/home")
 @local_only
 def api_home():
+    update_soon()
     with db() as c:
         n = c.execute("SELECT COUNT(*) FROM claims WHERE status IN ('ready','processing')").fetchone()[0]
     ocr = STATE["ocr"]

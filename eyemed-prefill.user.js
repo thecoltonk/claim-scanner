@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.3
+// @version      1.4
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -160,14 +160,14 @@
     .go{width:100%;height:36px;border:0;border-radius:4px;background:#00548f;color:#fff;font-size:14px;font-weight:600;font-family:inherit;cursor:pointer}
     .go:hover{background:#003f6b}.go:disabled{background:#d5dce4;color:#5f6b7a}
     .links{display:flex;gap:14px;margin-top:8px;font-size:12px}.links button{background:none;border:0;padding:0;color:#00548f;cursor:pointer;font:inherit}
-    .links .billed{color:#1e7b34;font-weight:600;margin-left:auto}
+    .links .billed{color:#1e7b34;font-weight:600;margin-left:auto}.links .del{color:#b3261e}
     .msg{margin-top:8px;font-size:12px;color:#5f6b7a;min-height:16px}</style>
     <div class="card"><div class="hd">EyeMed claim<span id="q"></span></div><div class="bd" id="bd"></div></div>`;
   document.body.appendChild(host);
   const R = id => root.getElementById(id);
   const esc = t => String(t ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-  let claim = null, left = null, msg = '';
+  let claim = null, left = null, msg = '', armDel = 0;
   const lvl = f => { const x = ((claim && claim.check) || []).find(k => k.field === f); return x ? x.level : ''; };
   function render() {
     R('q').textContent = left == null ? '' : `${left} EyeMed waiting`;
@@ -179,12 +179,16 @@
         <dt>Dx</dt><dd class="${lvl('hcodes')}">${esc((c.hcodes || [])[0]) || '?'}</dd>
         <dt>Location</dt><dd class="${lvl('location')}">${esc(c.location) || '?'}</dd></dl>
         <button class="go" id="go">Fill this claim <small>(F2)</small></button>
-        <div class="links"><button id="view">View scan</button><button id="skip">Skip</button><button id="billed" class="billed">Billed ✓ · next</button></div>`
+        <div class="links"><button id="view">View scan</button><button id="skip">Skip</button><button id="del" class="del">${Date.now() < armDel ? 'Click again to delete' : 'Delete'}</button><button id="billed" class="billed">Billed ✓ · next</button></div>`
       : '<div class="msg">No EyeMed claims waiting. Scan some with the phone.</div>';
     if (c) {
       R('go').onclick = go;
       R('view').onclick = () => window.open(`${API}/scan/${c.id}`, '_blank');
       R('skip').onclick = async () => { await api('POST', `/api/skip/${c.id}`); stop(); claim = null; await next(); };
+      R('del').onclick = async () => {              // wrong form / bad scan: throw it away, not billed (two clicks)
+        if (Date.now() > armDel) { armDel = Date.now() + 3000; render(); setTimeout(render, 3100); return; }
+        armDel = 0; await api('POST', `/api/delete/${c.id}`); stop(); claim = null; say('Scan deleted.'); await next();
+      };
       R('billed').onclick = async () => { await api('POST', `/api/done/${c.id}`, {}); stop(); claim = null; say('Billed. Next one loaded.'); await next(); };
     }
     R('bd').insertAdjacentHTML('beforeend', `<div class="msg" id="msg">${esc(msg)}</div>`);
