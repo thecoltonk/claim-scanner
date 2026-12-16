@@ -13,6 +13,8 @@ from rapidfuzz import fuzz
 FROZEN = getattr(sys, "frozen", False)
 BASE = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
 RES = getattr(sys, "_MEIPASS", BASE)
+if FROZEN:
+    os.chdir(BASE)          # never sit "inside" the _update folder (Windows then can't clear it for the next update)
 if FROZEN:                                            # no console window: write what it would have said to a log
     _log = os.path.join(BASE, "claim-scanner.log")
     if os.path.exists(_log) and os.path.getsize(_log) > 5_000_000:
@@ -53,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.7"
+VERSION = "2026-12-15.8"
 
 try:
     import pillow_heif
@@ -1707,9 +1709,10 @@ def install_update(zip_path=None):
         UPD.update(state="error", msg="Self-update only works in the Windows app. From source: download the new files.")
         return
     try:
-        stage = os.path.join(BASE, "_update")
-        shutil.rmtree(stage, ignore_errors=True)
-        os.makedirs(stage)
+        root = os.path.join(BASE, "_update")
+        shutil.rmtree(root, ignore_errors=True)       # old leftovers: best effort, a locked one doesn't matter
+        stage = os.path.join(root, str(int(time.time())))
+        os.makedirs(stage, exist_ok=True)
         if not zip_path:
             UPD.update(state="downloading", msg="Downloading… 0%")
             zip_path = os.path.join(stage, "new.zip")
@@ -1733,6 +1736,7 @@ def install_update(zip_path=None):
         script = os.path.join(stage, "update.cmd")
         with open(script, "w", encoding="utf-8") as f:
             f.write(f"""@echo off
+cd /d "{BASE}"
 :wait
 tasklist /FI "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
 robocopy "{src}\\_internal" "{BASE}\\_internal" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
@@ -1740,7 +1744,7 @@ robocopy "{src}" "{BASE}" ClaimScanner.exe eclaim-prefill.user.js README.md LICE
 start "" "{exe}" --no-browser --updated
 """)
         subprocess.Popen(["cmd.exe", "/c", script], creationflags=0x08000000 | 0x00000200,   # no window, own group
-                         close_fds=True, cwd=stage)
+                         close_fds=True, cwd=BASE)
         UPD.update(msg="Restarting…")
         print("  Installing update and restarting")
         threading.Timer(0.5, lambda: os._exit(0)).start()
