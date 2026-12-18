@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.5
+// @version      1.6
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        unsafeWindow
 // @connect      127.0.0.1
 // @updateURL    http://127.0.0.1:5000/eyemed-prefill.user.js
 // @downloadURL  http://127.0.0.1:5000/eyemed-prefill.user.js
@@ -49,6 +50,26 @@
                && !e.closest('table'));
   const digits = t => String(t || '').replace(/\D/g, '');
 
+  // ---- anything unusual on the page? then the chain stops and tells you ----
+  const visible = el => el && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden' && (el.innerText || '').trim();
+  function unusual() {
+    const dlg = $$('[role=dialog], [role=alertdialog], .modal, .ui-dialog, .popup, .modal-dialog, dialog[open]').find(visible);
+    if (dlg) return 'a popup: "' + dlg.innerText.trim().replace(/\s+/g, ' ').slice(0, 90) + '"';
+    const err = $$('[class*=error], [class*=Error], [id*=error], [id*=Error], .validation-summary-errors, [class*=warning]').find(el =>
+      visible(el) && /error|invalid|required|not eligible|already|duplicate|unable|denied|cannot|must/i.test(el.innerText));
+    if (err) return 'a message: "' + err.innerText.trim().replace(/\s+/g, ' ').slice(0, 90) + '"';
+    return '';
+  }
+  // the page's own alert()/confirm() boxes: let them show, but stop the chain
+  try {
+    const W = unsafeWindow, wrap = name => {
+      const orig = W[name];
+      const f = function (m) { GM_setValue('em_auto', null); GM_setValue('em_popup', String(m || '').slice(0, 120)); return orig.call(W, m); };
+      W[name] = typeof exportFunction === 'function' ? exportFunction(f, W) : f;
+    };
+    wrap('alert'); wrap('confirm');
+  } catch (e) {}
+
   // ---- which page are we on? ----
   function step() {
     if ($('#submitClaimButton')) return 'review';
@@ -66,6 +87,12 @@
   // ---- what each page does; returns a message, and whether to keep going ----
   function run(c) {
     const s = step();
+    const odd = unusual();
+    if (odd) return [`Stopped: EyeMed is showing ${odd}. Check it, then press F2 to continue.`, false];
+    const last = GM_getValue('em_last', null);
+    if (last && last.id === c.id && last.step === s && Date.now() - last.t < 20000 && s !== 'review')
+      return [`Stopped: EyeMed came back to the same page (${s}). Look for a message on it, fix it, then press F2.`, false];
+    GM_setValue('em_last', { id: c.id, step: s, t: Date.now() });
     if (s === 'search') {
       setVal($('#memberId'), c.auth); setVal($('#dateOfService'), c.dos);
       if (!c.auth) return ['No member ID on this claim: type it in, then press F2 again.', false];
@@ -141,6 +168,7 @@
         if (v) setVal(inp, v); else miss.push(lab.trim().split('\n')[0] || 'a charge');
       });
       if (miss.length) return [`Couldn't fill: ${miss.join(', ')}. Fill it, then click Next Page.`, false];
+      GM_setValue('em_review', c.id);             // next is the review page; after that, the confirmation
       setTimeout(() => $('#nextPageButton').click(), 300); return ['Charges filled…', true];
     }
     if (s === 'review') { GM_setValue('em_review', c.id); return ['Review it, then click Submit Claim yourself.', false]; }
@@ -169,7 +197,7 @@
 
   let claim = null, left = null, msg = '', armDel = 0;
   const START = location.origin + '/claims/membersearch.emvc';   // a fresh member search
-  const submitted = () => claim && GM_getValue('em_review', null) === claim.id && step() !== 'review';
+  const submitted = () => claim && GM_getValue('em_review', null) === claim.id && step() === 'other';   // past review
   const lvl = f => { const x = ((claim && claim.check) || []).find(k => k.field === f); return x ? x.level : ''; };
   function render() {
     R('q').textContent = left == null ? '' : `${left} EyeMed waiting`;
@@ -209,6 +237,7 @@
 
   function go() {                                 // start (or continue) the chain
     if (!claim) return;
+    GM_setValue('em_last', null); GM_setValue('em_popup', null);
     GM_setValue('em_auto', { id: claim.id, t: Date.now() });
     const [m, more] = run(claim); say(m);
     if (!more) stop();
@@ -227,7 +256,9 @@
   (async () => {
     await next();
     const a = GM_getValue('em_auto', null);       // a page in the chain just loaded: keep going
-    if (submitted()) say('Claim submitted. Press Billed ✓ (or F2) for the next one.');
+    const pop = GM_getValue('em_popup', null);
+    if (pop) { GM_setValue('em_popup', null); stop(); say(`Stopped: EyeMed showed a popup ("${pop}"). Check it, then press F2 to continue.`); }
+    else if (submitted()) say('Claim submitted. Press Billed ✓ (or F2) for the next one.');
     else if (claim && a && a.id === claim.id && Date.now() - a.t < 300000 && step() !== 'other') {
       setTimeout(() => { GM_setValue('em_auto', { id: claim.id, t: Date.now() }); const [m, more] = run(claim); say(m); if (!more) stop(); }, 400);
     }

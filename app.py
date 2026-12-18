@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-18.3"
+VERSION = "2026-12-18.4"
 
 try:
     import pillow_heif
@@ -1931,6 +1931,9 @@ def _field_view(d, k):
         view.update(kind="money", value=f"${v}" if v not in (None, "") else "")
     elif k in ("gender", "insured_gender"):
         view.update(kind="pick", value=v or "", choices=["M", "F"])
+    elif k == "hcodes" and d.get("plan") == "eyemed":     # EyeMed bills one Dx: tap one, it replaces the old one
+        first = (v or [""])[0] if isinstance(v, list) else (v or "")
+        view.update(kind="pick", value=first, choices=list(config.H_CODES), raw=first)
     elif k == "location":
         v = (v if v in em_offices() else em_match_office(v)) or v
         if f.get("flag") == "warn" and v in em_offices():
