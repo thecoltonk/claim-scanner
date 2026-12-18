@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-18.5"
+VERSION = "2026-12-18.6"
 
 try:
     import pillow_heif
@@ -1029,6 +1029,8 @@ def cpt_lines(plan):
 EM_EXAM_CODES = ["92004", "92014", "S0620", "S0621"]
 
 def parse_member_id(t):
+    # the table's cell border sits right against the ID and reads as "|", "l", "I", "[" or a spaced "1"
+    t = re.sub(r"^\s*(?:[|\[\]!Il]\s*|1\s+)(?=\d)", "", t.strip(" :"))
     t = re.sub(r"[\s:#.\-]", "", t.translate(DIGITISH))
     m = re.search(r"\d{6,14}", t)
     return m.group(0) if m else None

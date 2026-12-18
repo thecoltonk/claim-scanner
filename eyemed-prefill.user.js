@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.7
+// @version      1.8
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -85,8 +85,23 @@
   }
 
   // ---- what each page does; returns a message, and whether to keep going ----
-  function run(c) {
+  function run(c, manual) {
     const s = step();
+    const fix = GM_getValue('em_member', null);      // a member ID that worked after dropping a misread "1"
+    if (fix && fix.id === c.id) c = Object.assign({}, c, { auth: fix.member });
+    const tried = GM_getValue('em_search', null);
+    if (s === 'search' && tried && tried.id === c.id && Date.now() - tried.t < 20000) {   // searched, nobody found
+      GM_setValue('em_search', null); GM_setValue('em_last', null);
+      if (/^1\d{6,}/.test(tried.member) && !tried.stripped) {
+        const m = tried.member.slice(1);           // the "1" was probably the table border
+        setVal($('#memberId'), m); setVal($('#dateOfService'), c.dos);
+        GM_setValue('em_search', { id: c.id, member: m, t: Date.now(), stripped: true });
+        GM_setValue('em_member', { id: c.id, member: m });
+        press('_eventId_search'); return [`No member ${tried.member}. Trying ${m} (the leading 1 may be the table border)…`, true];
+      }
+      GM_setValue('em_member', null);
+      return [`EyeMed found no member ${tried.member} on ${c.dos}. Check the ID on the paper, type it in, then press F2.`, false];
+    }
     const odd = unusual();
     if (odd) return [`Stopped: EyeMed is showing ${odd}. Check it, then press F2 to continue.`, false];
     const last = GM_getValue('em_last', null);
@@ -94,8 +109,12 @@
       return [`Stopped: EyeMed came back to the same page (${s}). Look for a message on it, fix it, then press F2.`, false];
     GM_setValue('em_last', { id: c.id, step: s, t: Date.now() });
     if (s === 'search') {
-      setVal($('#memberId'), c.auth); setVal($('#dateOfService'), c.dos);
-      if (!c.auth) return ['No member ID on this claim: type it in, then press F2 again.', false];
+      const typed = ($('#memberId').value || '').replace(/\D/g, '');
+      const member = manual && typed && typed !== c.auth && typed.length >= 6 ? typed : c.auth;   // you typed one: use it
+      setVal($('#memberId'), member); setVal($('#dateOfService'), c.dos);
+      if (!member) return ['No member ID on this claim: type it in, then press F2 again.', false];
+      if (member !== c.auth) GM_setValue('em_member', { id: c.id, member });   // you typed a different one: use it
+      GM_setValue('em_search', { id: c.id, member, t: Date.now(), stripped: member !== c.auth });
       press('_eventId_search'); return ['Searching…', true];
     }
     if (s === 'namesearch') {
@@ -104,6 +123,7 @@
       return ['Switching to Member ID search…', true];
     }
     if (s === 'results') {
+      GM_setValue('em_search', null);
       let links = $$('a[href*="getFacetsMemberDetails"]');
       if (links.length > 1 && c.patient_dob) {       // same member ID for the family: the DOB tells who the patient is
         const want = digits(c.patient_dob), short = want.slice(0, 4) + want.slice(6);
@@ -234,7 +254,7 @@
   async function billed() {                       // you submitted it: drop the scan, back to a fresh member search
     const c = claim; if (!c) return;
     await api('POST', `/api/done/${c.id}`, {});
-    stop(); GM_setValue('em_review', null); claim = null;
+    stop(); GM_setValue('em_review', null); GM_setValue('em_member', null); GM_setValue('em_search', null); claim = null;
     if (step() === 'search' || step() === 'namesearch') { say('Billed. Next one loaded.'); return next(); }
     location.href = START;
   }
@@ -243,7 +263,7 @@
     if (!claim) return;
     GM_setValue('em_last', null); GM_setValue('em_popup', null);
     GM_setValue('em_auto', { id: claim.id, t: Date.now() });
-    const [m, more] = run(claim); say(m);
+    const [m, more] = run(claim, true); say(m);
     if (!more) stop();
   }
 
