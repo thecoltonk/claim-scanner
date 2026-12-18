@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-18.6"
+VERSION = "2026-12-18.7"
 
 try:
     import pillow_heif
@@ -2036,7 +2036,7 @@ def check(cid):
             f.pop("note", None)
             d[k] = f
         is_wrong = (k in wrong and k not in fixes) or changed
-        rows.append({"t": round(time.time()), "field": k, "flag": flag0 if k != "dependent" else "ok",
+        rows.append({"t": round(time.time()), "plan": d.get("plan", "vsp"), "field": k, "flag": flag0 if k != "dependent" else "ok",
                      "via": via0 or "fuzzy", "margin": (f.get("ctc") or {}).get("margin"),
                      "ai": f.get("ai_status", "none"), "right": not is_wrong, "src": "phone"})
         if k in wrong and k not in fixes and k != "dependent":
@@ -2270,7 +2270,7 @@ def log_accuracy(cl, actual):
         if not actual.get(field):
             continue
         f = d.get(field) or {}
-        rows.append({"t": round(time.time()), "field": field, "flag": f.get("flag"), "via": f.get("via", "fuzzy"),
+        rows.append({"t": round(time.time()), "plan": d.get("plan", "vsp"), "field": field, "flag": f.get("flag"), "via": f.get("via", "fuzzy"),
                      "ai": f.get("ai_status", "none"),
                      "margin": (f.get("ctc") or {}).get("margin"), "right": _same(field, f.get("v"), actual[field])})
     if rows:
@@ -2284,10 +2284,20 @@ def stats():
     rows = []
     if os.path.exists(ACC_LOG):
         rows = [json.loads(l) for l in open(ACC_LOG) if l.strip()]
+    days = request.args.get("days", "")
+    plan = request.args.get("plan", "")
+    if days.isdigit():
+        rows = [r for r in rows if r.get("t", 0) >= time.time() - int(days) * 86400]
+    if plan:                                          # rows from before Dec 18 have no plan: counted as VSP
+        rows = [r for r in rows if r.get("plan", "vsp") == plan]
+    link = lambda d, p, label, on: f"<a href='/stats?days={d}&plan={p}' style='{'font-weight:700;' if on else ''}margin-right:12px'>{label}</a>"
+    nav = ("<p>" + "".join(link(d, plan, l, days == d) for d, l in (("7", "Last 7 days"), ("30", "Last 30 days"), ("", "All time")))
+           + " &nbsp;|&nbsp; " + "".join(link(days, p, l, plan == p) for p, l in (("", "All plans"), ("vsp", "VSP"), ("eyemed", "EyeMed")))
+           + f"</p><p style='color:#666'>{sum(1 for r in rows if r.get('field') == 'dos')} claims in this view</p>")
     names = {"dos": "Date of service", "insured_dob": "Holder DOB", "hcodes": "Dx", "auth": "Auth #", "copay": "Copay",
              "gender": "Patient sex", "insured_gender": "Holder sex", "dependent": "Self/Dependent"}
     out = ["<!doctype html><meta charset=utf-8><title>Accuracy</title><style>body{font:15px system-ui;margin:24px}"
-           "td,th{padding:6px 12px;text-align:left}</style><h2>How the reads did (from phone checks and Billed ✓)</h2><table>"
+           "td,th{padding:6px 12px;text-align:left}</style><h2>How the reads did (from phone checks and Billed ✓)</h2>" + nav + "<table>"
            "<tr><th>Field</th><th>Claims</th><th>Right</th><th>Marked ✓</th><th>✓ that were right</th><th>⚠ that were right</th></tr>"]
     pct = lambda xs: f"{100 * sum(r['right'] for r in xs) / len(xs):.0f}% ({sum(r['right'] for r in xs)}/{len(xs)})" if xs else "–"
     for k, name in names.items():
@@ -2313,7 +2323,9 @@ def stats():
     out.append("</table><p>Goal: \"✓ that were right\" stays at 100%. Paste these tables to Claude to tune it.</p>")
     wrong_ok = [r for r in rows if r["flag"] == "ok" and not r["right"]]
     if wrong_ok:
-        out.append("<p><b>✓ but wrong:</b> " + ", ".join(f"{names[r['field']]} (confidence {r['margin']})" for r in wrong_ok) + "</p>")
+        out.append("<p><b>✓ but wrong:</b> " + ", ".join(f"{names.get(r['field'], r['field'])} (confidence {r.get('margin')}, "
+                                                    f"{time.strftime('%b %d', time.localtime(r.get('t', 0)))}"
+                                                    f"{', EyeMed' if r.get('plan') == 'eyemed' else ''})" for r in wrong_ok) + "</p>")
     return "".join(out)
 
 HOME_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -2401,6 +2413,13 @@ def home():
     return (HOME_HTML.replace("{version}", VERSION).replace("{qr}", _qr_svg(setup_url))
             .replace("{setup}", e(setup_url)).replace("{scanner}", e(scan_url)).replace("{folder}", e(BASE + os.sep)))
 
+def billed_counts():
+    now = time.time()
+    midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+    with db() as c:
+        n = lambda since: c.execute("SELECT COUNT(*) FROM billed WHERE at >= ?", (since,)).fetchone()[0]
+        return f"{n(midnight)} today · {n(now - 7 * 86400)} last 7 days · {n(now - 30 * 86400)} last 30 days"
+
 @app.get("/api/home")
 @local_only
 def api_home():
@@ -2412,6 +2431,7 @@ def api_home():
     rows = [["Reader", f"ready ({READER})" if ocr == "ready" else ocr, "ok" if ocr == "ready" else "bad" if ocr.startswith("failed") else "warn"],
             ["AI reader", ai, "ok" if _ai.get("model") else "warn"],
             ["Name list", f"{len(NAMES):,} names" if NAMES else "not loaded (sex can't be guessed)", "ok" if NAMES else "warn"],
+            ["Billed", billed_counts(), ""],
             ["This PC", lan_ip(), ""]]
     if STATE.get("last"):
         T = STATE["last"]
