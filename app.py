@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-18.2"
+VERSION = "2026-12-18.3"
 
 try:
     import pillow_heif

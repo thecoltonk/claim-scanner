@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.4
+// @version      1.5
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -143,7 +143,7 @@
       if (miss.length) return [`Couldn't fill: ${miss.join(', ')}. Fill it, then click Next Page.`, false];
       setTimeout(() => $('#nextPageButton').click(), 300); return ['Charges filled…', true];
     }
-    if (s === 'review') return ['Review it, then click Submit Claim yourself. After that, Billed ✓ here.', false];
+    if (s === 'review') { GM_setValue('em_review', c.id); return ['Review it, then click Submit Claim yourself.', false]; }
     return ['Go to Member Search to start.', false];
   }
 
@@ -158,7 +158,7 @@
     .bd{padding:10px 12px 12px}dl{display:grid;grid-template-columns:78px 1fr;gap:2px 8px;margin:0 0 10px}dt{color:#5f6b7a}dd{margin:0;font-weight:600}
     dd.warn{color:#9a5b00}dd.warn::before{content:"⚠ "}dd.missing{color:#b3261e}dd.missing::before{content:"✗ "}
     .go{width:100%;height:36px;border:0;border-radius:4px;background:#00548f;color:#fff;font-size:14px;font-weight:600;font-family:inherit;cursor:pointer}
-    .go:hover{background:#003f6b}.go:disabled{background:#d5dce4;color:#5f6b7a}
+    .go:hover{background:#003f6b}.go.billedbig{background:#2e7d32}.go.billedbig:hover{background:#256b29}.go:disabled{background:#d5dce4;color:#5f6b7a}
     .links{display:flex;gap:14px;margin-top:8px;font-size:12px}.links button{background:none;border:0;padding:0;color:#00548f;cursor:pointer;font:inherit}
     .links .billed{color:#1e7b34;font-weight:600;margin-left:auto}.links .del{color:#b3261e}
     .msg{margin-top:8px;font-size:12px;color:#5f6b7a;min-height:16px}</style>
@@ -168,6 +168,8 @@
   const esc = t => String(t ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
   let claim = null, left = null, msg = '', armDel = 0;
+  const START = location.origin + '/claims/membersearch.emvc';   // a fresh member search
+  const submitted = () => claim && GM_getValue('em_review', null) === claim.id && step() !== 'review';
   const lvl = f => { const x = ((claim && claim.check) || []).find(k => k.field === f); return x ? x.level : ''; };
   function render() {
     R('q').textContent = left == null ? '' : `${left} EyeMed waiting`;
@@ -178,23 +180,32 @@
         <dt>Service</dt><dd class="${lvl('dos')}">${esc(c.dos) || '?'}</dd>
         <dt>Dx</dt><dd class="${lvl('hcodes')}">${esc((c.hcodes || [])[0]) || '?'}</dd>
         <dt>Location</dt><dd class="${lvl('location')}">${esc(c.location) || '?'}</dd></dl>
-        <button class="go" id="go">Fill this claim <small>(F2)</small></button>
+        ${submitted() ? '<button class="go billedbig" id="go">Billed ✓ · next claim <small>(F2)</small></button>'
+                      : '<button class="go" id="go">Fill this claim <small>(F2)</small></button>'}
         <div class="links"><button id="view">View scan</button><button id="skip">Skip</button><button id="del" class="del">${Date.now() < armDel ? 'Click again to delete' : 'Delete'}</button><button id="billed" class="billed">Billed ✓ · next</button></div>`
       : '<div class="msg">No EyeMed claims waiting. Scan some with the phone.</div>';
     if (c) {
-      R('go').onclick = go;
+      R('go').onclick = () => submitted() ? billed() : go();
       R('view').onclick = () => window.open(`${API}/scan/${c.id}`, '_blank');
       R('skip').onclick = async () => { await api('POST', `/api/skip/${c.id}`); stop(); claim = null; await next(); };
       R('del').onclick = async () => {              // wrong form / bad scan: throw it away, not billed (two clicks)
         if (Date.now() > armDel) { armDel = Date.now() + 3000; render(); setTimeout(render, 3100); return; }
         armDel = 0; await api('POST', `/api/delete/${c.id}`); stop(); claim = null; say('Scan deleted.'); await next();
       };
-      R('billed').onclick = async () => { await api('POST', `/api/done/${c.id}`, {}); stop(); claim = null; say('Billed. Next one loaded.'); await next(); };
+      R('billed').onclick = billed;
     }
     R('bd').insertAdjacentHTML('beforeend', `<div class="msg" id="msg">${esc(msg)}</div>`);
   }
   function say(m) { msg = m; const el = R('msg'); if (el) el.textContent = m; }
   const stop = () => GM_setValue('em_auto', null);
+
+  async function billed() {                       // you submitted it: drop the scan, back to a fresh member search
+    const c = claim; if (!c) return;
+    await api('POST', `/api/done/${c.id}`, {});
+    stop(); GM_setValue('em_review', null); claim = null;
+    if (step() === 'search' || step() === 'namesearch') { say('Billed. Next one loaded.'); return next(); }
+    location.href = START;
+  }
 
   function go() {                                 // start (or continue) the chain
     if (!claim) return;
@@ -211,12 +222,13 @@
     render();
   }
 
-  document.addEventListener('keydown', e => { if (e.key === 'F2' && !e.repeat) { e.preventDefault(); go(); } }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'F2' && !e.repeat) { e.preventDefault(); submitted() ? billed() : go(); } }, true);
 
   (async () => {
     await next();
     const a = GM_getValue('em_auto', null);       // a page in the chain just loaded: keep going
-    if (claim && a && a.id === claim.id && Date.now() - a.t < 300000 && step() !== 'other') {
+    if (submitted()) say('Claim submitted. Press Billed ✓ (or F2) for the next one.');
+    else if (claim && a && a.id === claim.id && Date.now() - a.t < 300000 && step() !== 'other') {
       setTimeout(() => { GM_setValue('em_auto', { id: claim.id, t: Date.now() }); const [m, more] = run(claim); say(m); if (!more) stop(); }, 400);
     }
     setInterval(next, 6000);

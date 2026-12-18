@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         eClaim Prefill
-// @version      3.3
+// @version      3.4
 // @description  Fills the 2020source claim form from the local claim-scanner queue. Never submits.
 // @match        https://*.eyefinity.com/*
 // @grant        GM_xmlhttpRequest
@@ -481,6 +481,8 @@
       await api('POST', `/api/done/${c.id}`, page === 'form' ? readActual() : (lastActual || {}));
       clear(); await next();
       say(`Auth ${c.auth} billed.${claim ? ' Next one is loaded.' : ''}`, 'good');
+      const back = GM_getValue('searchUrl', null);   // straight back to Claim search for the next one
+      if (back && !isSearchPage()) location.href = back;
     } catch (e) { say(e.message, 'bad'); }
     finally { busy = false; render(); }
   }
@@ -521,6 +523,7 @@
   // watch the page: redraw when it changes, and fill the claim form by itself right after a search
   setInterval(() => {
     const now = pageKind();
+    if (now === 'search' && GM_getValue('searchUrl', null) !== location.href) GM_setValue('searchUrl', location.href);
     if (now !== page) { page = now; formSeen = page === 'form' ? Date.now() : 0; render(); }
     if (page === 'form' && filled()) lastActual = readActual();
     const a = GM_getValue('auto', null);
