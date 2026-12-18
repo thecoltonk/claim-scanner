@@ -65,6 +65,8 @@
   .ed .use{font:700 16px -apple-system,system-ui;background:#1d4ed8;color:#fff;border:0;border-radius:10px;padding:0 16px}
   .ed .flag{align-self:flex-start;font:14px -apple-system,system-ui;color:#b91c1c;background:none;border:0;padding:2px 0}
   .ed .hint{font-size:13px;color:#64748b}
+  .planrow{display:flex;align-items:center;justify-content:space-between;gap:10px;color:#e5e7eb;font:15px -apple-system,system-ui;padding:2px 4px}
+  .planrow button{background:#fff;color:#1d4ed8;border:0;border-radius:10px;font:600 15px -apple-system,system-ui;padding:9px 12px}
   .delscan{align-self:center;background:none;border:0;color:#fca5a5;font:600 15px -apple-system,system-ui;padding:12px 16px}
   .delscan.armed{color:#fff;background:#b91c1c;border-radius:10px}
   #toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 110px);transform:translateX(-50%);background:#111;color:#fff;padding:10px 14px;border-radius:10px;font:15px -apple-system,system-ui;opacity:0;transition:opacity .2s;z-index:9;pointer-events:none}
@@ -212,7 +214,8 @@ async function showCheck(id) {
   };
   const render = () => {
     const mark = {ok: '', warn: '⚠ ', missing: '✗ '};
-    $('list').innerHTML = fields.map(f => `<div class="row ${f.flag} ${f.field in fix ? 'fixed' : ''} ${wrong.has(f.field) ? 'wrong' : ''}" data-f="${esc(f.field)}">
+    const other = plan === 'EyeMed' ? ['vsp', 'VSP'] : ['eyemed', 'EyeMed'];
+    $('list').innerHTML = `<div class="planrow"><span>Read as <b>${esc(plan)}</b></span><button id="replan">It's ${other[1]}</button></div>` + fields.map(f => `<div class="row ${f.flag} ${f.field in fix ? 'fixed' : ''} ${wrong.has(f.field) ? 'wrong' : ''}" data-f="${esc(f.field)}">
         <div class="head"><span>${mark[f.flag] || ''}${esc(f.label)}</span><b>${esc((f.kind === 'date' ? shortD(shown(f)) : shown(f)) || '—')}</b></div>
         ${open === f.field ? editor(f) : ''}</div>`).join('');
     $('list').querySelectorAll('.row').forEach(row => {
@@ -239,6 +242,14 @@ async function showCheck(id) {
     });
     const n = Object.keys(fix).length;
     $('primary').textContent = n ? `Save ${n} fix${n > 1 ? 'es' : ''} · Scan next` : 'All correct · Scan next';
+    $('replan').onclick = async () => {              // wrong plan guessed: read the same photo again as the other one
+      try { await fetch('/replan/' + id + location.search, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                           body: JSON.stringify({plan: other[0]})}); }
+      catch (e) { return toast("Couldn't reach the laptop"); }
+      alive = false; $('list').className = ''; $('stage').classList.remove('checking');
+      screen('reading', '…', `Reading it as ${other[1]}…`, '');
+      check(id);
+    };
     const armed = Date.now() < armDel;               // wrong form / bad photo: throw it away (two taps)
     $('list').insertAdjacentHTML('beforeend', `<button class="delscan ${armed ? 'armed' : ''}" id="delscan">${armed ? 'Tap again to delete' : 'Delete this scan'}</button>`);
     $('delscan').onclick = async () => {

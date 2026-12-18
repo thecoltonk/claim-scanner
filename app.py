@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-17.1"
+VERSION = "2026-12-18.1"
 
 try:
     import pillow_heif
@@ -701,7 +701,11 @@ def guess_insured(boxes):
     return dep, out("", "missing")
 
 def parse_auth(t):
+    if re.search(r"NPI|TAX\s*ID", t, re.I):          # the provider line, never an auth #
+        return None
     m = re.search(config.AUTH_VALUE, re.sub(r"\s+", "", t.translate(DIGITISH)))
+    if m and m.group(0) == re.sub(r"\D", "", getattr(config, "RENDERING_NPI", "") or "-"):
+        return None                                   # the doctor's own NPI
     return m.group(0) if m else None
 
 def guess_auth(boxes, cut):
@@ -989,13 +993,22 @@ PLANS = {"eyemed": ["eyemed"], "spectera": ["spectera"]}   # anything else is tr
 PLAN_NAMES = {"vsp": "VSP", "eyemed": "EyeMed", "spectera": "Spectera"}
 
 EYEMED_PHRASES = ["service eligibility", "responsible member", "benefit level", "member benefits display",
-                  "will not receive an authorization", "member eligible as of", "service frequency"]
+                  "will not receive an authorization", "member eligible as of", "service frequency", "member details",
+                  "check eligibility", "additional purchase", "contact lens fit and follow", "service restrictions",
+                  "related members", "superintendent of insurance", "submit claim to start the claim"]
+VSP_PHRASES = ["patient eligibility", "vision service plan", "authorization number", "vsp"]
+
+def plan_scores(boxes):
+    """How many of each plan's typical phrases are on the page (fuzzy, over the whole page, so a phrase split
+    across lines or slightly misread still counts)."""
+    page = re.sub(r"[^a-z0-9]", "", " ".join(b["t"] for b in boxes).lower())
+    hit = lambda p: fuzz.partial_ratio(re.sub(r"[^a-z0-9]", "", p), page) >= (100 if len(p) <= 4 else 86)
+    return sum(map(hit, EYEMED_PHRASES)), sum(map(hit, VSP_PHRASES))
 
 def guess_plan(boxes):
-    """Which insurance printed this form: its name on the page, or (EyeMed) its typical wording; default VSP."""
-    flat = [re.sub(r"\s", "", b["t"].lower()) for b in boxes]
-    if sum(any(fuzz.partial_ratio(p.replace(" ", ""), t) >= 85 for t in flat if len(t) >= len(p) * 0.7)
-           for p in EYEMED_PHRASES) >= 3:
+    """Which insurance printed this form: EyeMed's typical wording (its name isn't printed), else names; default VSP."""
+    em, vsp = plan_scores(boxes)
+    if em >= 2 and em > vsp:
         return "eyemed"
     for plan, keys in PLANS.items():
         for b in boxes:
@@ -1165,8 +1178,11 @@ def parse_eyemed(boxes, h):
             "zone": {"cut": y1, "end": y2}, "em_hw": lines,
             "raw": [b["t"] + (f"   [re-read: {' | '.join(b['alts'][:6])}]" if b.get("alts") else "") for b in boxes]}
 
+PLAN_FORCE = {}                                       # worker thread -> plan picked on the phone
+
 def parse(boxes, h):
-    if guess_plan(boxes) == "eyemed":
+    force = PLAN_FORCE.pop(threading.get_ident(), None)
+    if (force or guess_plan(boxes)) == "eyemed":
         return parse_eyemed(boxes, h)
     # Measure the handwritten cutoff on the page itself (where text is), not the whole photo
     cut = handwriting_cut(boxes, h)
@@ -1183,7 +1199,7 @@ def parse(boxes, h):
     return {"auth": guess_auth(boxes, cut), "gender": guess_gender(boxes),
             "hcodes": guess_hcodes(hw, cut), "dos": dos, "copay": guess_copay(boxes),
             "dependent": dependent, "insured_dob": insured_dob, "insured_gender": insured_gender,
-            "zone": {"cut": cut, "end": end}, "plan": guess_plan(boxes),
+            "zone": {"cut": cut, "end": end}, "plan": force or guess_plan(boxes),
             "raw": [b["t"] + (f"   [re-read: {' | '.join(b['alts'][:6])}]" if b.get("alts") else "") for b in boxes]}
 
 # ---------------- constrained reading ----------------
@@ -1623,8 +1639,10 @@ def worker():
             def lap(k):
                 nonlocal t
                 T[k] = round(time.time() - t, 1); t = time.time()
+            force = (cl.get("data") or {}).get("force_plan")
             h = Image.open(cl["img"]).height
             boxes = ocr_image(cl["img"]); lap("read page")
+            PLAN_FORCE[threading.get_ident()] = force
             add_rereads(cl["img"], boxes, h); lap("re-read handwriting")
             data = parse(boxes, h); lap("parse")
             AI_CACHE.clear()                          # ask the AI now, in parallel with the best-fit step below;
@@ -2165,6 +2183,19 @@ def api_crop(cid, field):
 @local_only
 def api_skip(cid):
     update(cid, created=time.time())                 # back of the line
+    return jsonify(ok=True)
+
+@app.post("/replan/<int:cid>")
+def phone_replan(cid):
+    """Phone: 'this is really EyeMed / VSP' -> read the same photo again as that plan."""
+    if not phone_ok():
+        abort(403)
+    plan = (request.get_json(silent=True) or {}).get("plan")
+    cl = get_claim(cid)
+    if plan not in ("vsp", "eyemed") or not cl or not cl.get("img"):
+        return jsonify(ok=False)
+    update(cid, status="processing", data={"force_plan": plan})
+    jobs.put(cid)
     return jsonify(ok=True)
 
 @app.post("/keep/<int:cid>")
