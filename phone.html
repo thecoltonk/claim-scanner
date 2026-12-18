@@ -96,10 +96,13 @@
 <script>
 // ---- Auto-capture tuning (tap the claim number at the top to see live numbers) ----
 const STILL = 9;           // frame-to-frame change below this = held still
-const STILL_TICKS = 3;     // ~0.3s held still -> snap
-const PAPER_MIN = 0.22;    // share of the frame that looks like paper
+const STILL_TICKS = 4;     // ~0.4s held still (and in focus) -> snap
+const PAGE_CELLS = 10;     // of the 4x4 grid, cells that must be paper (page fills the frame)
+const TEXT_CELLS = 4;      // cells that must have print in them
 const TICK = 100;          // ms between checks
-const W = 200;             // analysis width (small = fast)
+const W = 240;             // analysis width (small = fast)
+const BURST = 4;           // frames taken at the snap; the sharpest is sent
+const fcan = document.createElement('canvas'), fctx = fcan.getContext('2d', {willReadFrequently: true});
 
 const $ = id => document.getElementById(id);
 const v = $('v'), guide = $('guide'), dbg = $('dbg');
@@ -146,7 +149,7 @@ function screen(kind, big, msg, sub, primary, secondary) {
   }
 }
 async function arm() {
-  armed = false; still = 0;
+  armed = false; still = 0; crispHist = []; bestCrisp = 0;
   await camOn();
   setTimeout(() => { if (mode === 'scan') armed = true; }, 500);
 }
@@ -349,16 +352,52 @@ function sample() {
   for (let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = .299 * d[i] + .587 * d[i + 1] + .114 * d[i + 2];
   return g;
 }
-function pageStats(g) {                      // is there a bright page with print on it in the frame?
-  const hist = new Uint32Array(256); let sum = 0; for (const x of g) { hist[x | 0]++; sum += x; }
+// Is a whole, in-focus page in the frame? A 4x4 grid: each cell is "paper" (mostly bright) and/or has
+// "print" (many sharp light/dark edges). A dark desk is not print: it is dark but has no edges.
+function pageStats(g) {
+  const H = g.length / W, hist = new Uint32Array(256); let sum = 0;
+  for (const x of g) { hist[x | 0]++; sum += x; }
   let p90 = 255, acc = 0; for (let b = 255; b >= 0; b--) { acc += hist[b]; if (acc >= g.length * .1) { p90 = b; break; } }
-  const cut = Math.max(60, p90 * .7); let n = 0, ink = 0;
-  for (const x of g) { if (x > cut) n++; else if (x < p90 * .5) ink++; }
-  const paper = n / g.length, inkShare = ink / g.length, mean = sum / g.length;
+  const mean = sum / g.length, cut = Math.max(60, p90 * .72), edge = Math.max(18, p90 * .16);
+  const pap = new Float32Array(16), txt = new Float32Array(16), cnt = new Float32Array(16);
+  for (let y = 1; y < H - 1; y++) {
+    const cy = Math.min(3, (y * 4 / H) | 0);
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x, c = cy * 4 + Math.min(3, (x * 4 / W) | 0), v = g[i];
+      cnt[c]++; if (v > cut) pap[c]++;
+      const gx = g[i + 1] - g[i - 1], gy = g[i + W] - g[i - W], m = Math.abs(gx) + Math.abs(gy);
+      if (m > edge) txt[c]++;
+    }
+  }
+  let pageCells = 0, textCells = 0, paper = 0;
+  for (let c = 0; c < 16; c++) {
+    paper += pap[c] / cnt[c] / 16;
+    if (pap[c] / cnt[c] > .55) pageCells++;
+    const t = txt[c] / cnt[c]; if (t > .02 && t < .45) textCells++;   // print, not a busy pattern / not empty
+  }
   const dark = p90 < 110 || mean < 60;                // face down, covered, or no light
-  const blank = inkShare < 0.008;                     // nothing printed on it (wall, blank sheet)
-  return {paper, inkShare, mean, p90, dark, blank, form: !dark && !blank && paper >= PAPER_MIN};
+  return {paper, pageCells, textCells, mean, p90, dark,
+          form: !dark && pageCells >= PAGE_CELLS && textCells >= TEXT_CELLS};
 }
+// Focus, judged on a DETAILED crop of the middle of the page (the small preview can't see 4K focus blur):
+// edge crispness = Laplacian energy / gradient energy on text edges. Contrast and lighting cancel out.
+function crispness(src, sx, sy, sw, sh) {
+  const cw = Math.max(64, Math.min(480, Math.round(sw))), ch = Math.round(cw * sh / sw);
+  fcan.width = cw; fcan.height = ch; fctx.drawImage(src, sx, sy, sw, sh, 0, 0, cw, ch);
+  const d = fctx.getImageData(0, 0, cw, ch).data, g = new Float32Array(cw * ch);
+  let mx = 0; for (let i = 0, j = 0; i < d.length; i += 4, j++) { g[j] = .299 * d[i] + .587 * d[i + 1] + .114 * d[i + 2]; if (g[j] > mx) mx = g[j]; }
+  const thr = Math.max(18, mx * .15); let L = 0, G = 0;
+  for (let y = 1; y < ch - 1; y++) for (let x = 1; x < cw - 1; x++) {
+    const i = y * cw + x, gx = g[i + 1] - g[i - 1], gy = g[i + cw] - g[i - cw];
+    if (Math.abs(gx) + Math.abs(gy) > thr) { const l = 4 * g[i] - g[i - 1] - g[i + 1] - g[i - cw] - g[i + cw]; L += l * l; G += gx * gx + gy * gy; }
+  }
+  return G ? L / G : 0;
+}
+function videoCrisp() {
+  const f = frameInVideo();
+  return crispness(v, f.x + f.w * .25, f.y + f.h * .3, f.w * .5, f.h * .3);
+}
+let crispHist = [], bestCrisp = 0, gone = 0;
 const diff = (a, b) => { if (!a || !b) return 99; let s = 0; for (let i = 0; i < a.length; i += 3) s += Math.abs(a[i] - b[i]); return s / (a.length / 3); };
 
 function loop() {
@@ -367,25 +406,45 @@ function loop() {
     const motion = diff(g, prev); prev = g;
     const ps = pageStats(g);
     if (mode === 'scan') {
-      if (armed && auto && ps.form && motion < STILL) still++; else still = 0;
+      // in focus = crisp, and no longer getting crisper (autofocus done): >= 80% of the best seen for this sheet
+      // and >= 90% of the last half second
+      let crisp = 0;
+      if (ps.form) { crisp = videoCrisp(); gone = 0; } else if (++gone > 3) { bestCrisp = 0; crispHist = []; }
+      if (ps.form) { crispHist.push(crisp); if (crispHist.length > 5) crispHist.shift(); bestCrisp = Math.max(bestCrisp, crisp); }
+      const focused = crisp > 0 && crisp >= .8 * bestCrisp && crisp >= .9 * Math.max(...crispHist);
+      ps.crisp = crisp;
+      if (armed && auto && ps.form && motion < STILL && focused) still++;
+      else if (!(armed && auto && ps.form && motion < STILL)) still = 0;
       guide.className = still > 0 ? 'locking' : '';
       $('hint').textContent = !armed ? 'Get ready…' : ps.dark ? 'Too dark: point at the form'
-        : !ps.form ? 'Hold the form inside the frame' : 'Hold still…';
+        : ps.pageCells < PAGE_CELLS ? 'Move closer: fill the frame with the form'
+        : ps.textCells < TEXT_CELLS ? 'Hold the whole form in the frame'
+        : motion >= STILL ? 'Hold still…' : !focused ? 'Focusing…' : 'Hold still…';
       if (still >= STILL_TICKS) shoot();
     }
-    dbg.textContent = `paper ${ps.paper.toFixed(2)} ink ${ps.inkShare.toFixed(3)} p90 ${ps.p90} mean ${ps.mean.toFixed(0)}\nmotion ${motion.toFixed(1)}  still ${still}  armed ${armed}  ${mode}`;
+    dbg.textContent = `page ${ps.pageCells}/16 text ${ps.textCells}/16 paper ${ps.paper.toFixed(2)} p90 ${ps.p90}\nmotion ${motion.toFixed(1)} crisp ${(ps.crisp || 0).toFixed(2)}/${bestCrisp.toFixed(2)} still ${still} armed ${armed} ${mode}`;
   }
   setTimeout(loop, TICK);
 }
 
-function shoot() {
+async function shoot() {
   if (mode !== 'scan') return;
-  mode = 'reading'; still = 0; armed = false;
-  $('flash').style.transition = 'none'; $('flash').style.opacity = .8;
-  requestAnimationFrame(() => { $('flash').style.transition = 'opacity .25s'; $('flash').style.opacity = 0; });
+  mode = 'reading'; still = 0; armed = false; crispHist = []; bestCrisp = 0;
   const f = frameInVideo(0.03);                // just the 8.5x11 frame (+3% so edges aren't clipped)
   big.width = Math.round(f.w); big.height = Math.round(f.h);
-  bctx.drawImage(v, f.x, f.y, f.w, f.h, 0, 0, big.width, big.height);
+  // burst: a few full-resolution frames, keep the sharpest (a hand twitch or focus wobble ruins only one)
+  const tmp = document.createElement('canvas'); tmp.width = big.width; tmp.height = big.height;
+  const tctx = tmp.getContext('2d');
+  let best = -1, scores = [];
+  for (let k = 0; k < BURST; k++) {
+    if (k) await new Promise(r => setTimeout(r, 110));
+    tctx.drawImage(v, f.x, f.y, f.w, f.h, 0, 0, tmp.width, tmp.height);
+    const sc = crispness(tmp, tmp.width * .15, tmp.height * .25, tmp.width * .7, tmp.height * .45); scores.push(sc.toFixed(2));
+    if (sc > best) { best = sc; bctx.drawImage(tmp, 0, 0); }
+  }
+  dbg.textContent += `\nburst ${scores.join(' / ')}`;
+  $('flash').style.transition = 'none'; $('flash').style.opacity = .8;
+  requestAnimationFrame(() => { $('flash').style.transition = 'opacity .25s'; $('flash').style.opacity = 0; });
   camOff();                                   // camera off until Scan next / Retake
   snapSound();
   screen('reading', '', `Reading claim ${claimNo}…`, '');
