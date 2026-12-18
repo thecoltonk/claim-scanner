@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-18.4"
+VERSION = "2026-12-18.5"
 
 try:
     import pillow_heif
@@ -2120,6 +2120,9 @@ def api_claim(cid):
     update(cid, data=data, status=status)
     return jsonify(ok=True)
 
+FIXED_LABELS = {"auth": "ID/Auth", "dos": "DOS", "hcodes": "Dx", "location": "Location", "copay": "Copay", "gender": "Sex",
+                "insured_dob": "Holder DOB", "insured_gender": "Holder sex", "dependent": "Self/Dep", "patient_dob": "DOB"}
+
 @app.get("/api/next")
 @local_only
 def api_next():
@@ -2155,7 +2158,8 @@ def api_next():
                           "choices": ((d.get(k) or {}).get("ctc") or {}).get("top", [])})
     if d.get("confirmed"):                            # you checked everything against the paper on the phone
         check = [x for x in check if x["level"] == "missing"]
-    return jsonify(left=left, app_version=VERSION, script_version=SCRIPT_VERSION, claim={"id": r["id"], "confirmed": bool(d.get("confirmed")), "check": check, "auth": g("auth"), "dos": g("dos"), "gender": g("gender"),
+    return jsonify(left=left, app_version=VERSION, script_version=SCRIPT_VERSION, claim={"id": r["id"], "confirmed": bool(d.get("confirmed")),
+                          "fixed": [FIXED_LABELS.get(k, k) for k in FIXED_LABELS if isinstance(d.get(k), dict) and d[k].get("via") == "you"], "check": check, "auth": g("auth"), "dos": g("dos"), "gender": g("gender"),
                           "hcodes": g("hcodes", []), "copay": g("copay"), "dependent": bool(g("dependent", False)),
                           "insured_dob": g("insured_dob"), "insured_gender": g("insured_gender"), "cpt": cpt_lines(d.get("plan", "vsp")), "plan": d.get("plan", "vsp"),
                           "patient_dob": g("patient_dob"), "name": g("name"),

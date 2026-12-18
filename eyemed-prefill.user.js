@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EyeMed Prefill (Claim Scanner)
 // @namespace    claim-scanner
-// @version      1.6
+// @version      1.7
 // @description  Fills EyeMed's claims site from Claim Scanner. One F2 runs search -> provider -> location -> exam -> codes -> charges, then stops for you.
 // @match        https://claims.eyemedvisioncare.com/*
 // @grant        GM_xmlhttpRequest
@@ -189,6 +189,8 @@
     .go:hover{background:#003f6b}.go.billedbig{background:#2e7d32}.go.billedbig:hover{background:#256b29}.go:disabled{background:#d5dce4;color:#5f6b7a}
     .links{display:flex;gap:14px;margin-top:8px;font-size:12px}.links button{background:none;border:0;padding:0;color:#00548f;cursor:pointer;font:inherit}
     .links .billed{color:#1e7b34;font-weight:600;margin-left:auto}.links .del{color:#b3261e}
+    .badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;margin-bottom:8px}
+    .badge.ok{background:#e6f4ea;color:#1e7b34}.badge.no{background:#f1f3f5;color:#5f6b7a}
     .msg{margin-top:8px;font-size:12px;color:#5f6b7a;min-height:16px}</style>
     <div class="card"><div class="hd">EyeMed claim<span id="q"></span></div><div class="bd" id="bd"></div></div>`;
   document.body.appendChild(host);
@@ -202,7 +204,9 @@
   function render() {
     R('q').textContent = left == null ? '' : `${left} EyeMed waiting`;
     const c = claim;
-    R('bd').innerHTML = c ? `<dl>
+    const fixedTxt = c && (c.fixed || []).length ? ` · you fixed ${esc(c.fixed.join(', '))}` : '';
+    R('bd').innerHTML = c ? `${c.confirmed ? `<div class="badge ok">✓ Confirmed on phone${fixedTxt}</div>`
+                                         : '<div class="badge no">Not confirmed on the phone</div>'}<dl>
         <dt>Patient</dt><dd>${esc(c.name) || '?'}</dd>
         <dt>Member ID</dt><dd class="${lvl('auth')}">${esc(c.auth) || '?'}</dd>
         <dt>Service</dt><dd class="${lvl('dos')}">${esc(c.dos) || '?'}</dd>

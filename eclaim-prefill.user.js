@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         eClaim Prefill
-// @version      3.4
+// @version      3.5
 // @description  Fills the 2020source claim form from the local claim-scanner queue. Never submits.
 // @match        https://*.eyefinity.com/*
 // @grant        GM_xmlhttpRequest
@@ -377,7 +377,8 @@
     const c = claim, checks = (c && c.check) || [];
     const lvl = (...fs) => { const x = checks.filter(k => fs.includes(k.field)); return x.some(k => k.level === 'missing') ? 'missing' : x.length ? 'warn' : ''; };
     const nMiss = checks.filter(x => x.level === 'missing').length;
-    const badge = !c ? '' : c.confirmed && !nMiss ? '<span class="badge ok">✓ Confirmed on phone</span>'
+    const fixedTxt = c && (c.fixed || []).length ? ` · you fixed ${esc(c.fixed.join(', '))}` : '';
+    const badge = !c ? '' : c.confirmed && !nMiss ? `<span class="badge ok">✓ Confirmed on phone${fixedTxt}</span>`
       : checks.length ? `<span class="badge ${nMiss ? 'missing' : 'warn'}">${checks.length} to check below</span>`
       : '<span class="badge ok">✓ All read confidently</span>';
     const row = (label, val, l) => `<dt>${label}</dt><dd class="${l}">${esc(val) || '?'}</dd>`;
