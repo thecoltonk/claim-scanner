@@ -55,7 +55,7 @@ def _load_config():
 
 config = _load_config()
 
-VERSION = "2026-12-15.9"
+VERSION = "2026-12-17.1"
 
 try:
     import pillow_heif
@@ -147,7 +147,7 @@ def auth_of(data):
     if data.get("plan") != "eyemed" or not num:
         return num
     v = lambda k: (data.get(k) or {}).get("v", "") if isinstance(data.get(k), dict) else ""
-    who = re.sub(r"\D", "", v("patient_dob")) or re.sub(r"[^A-Z]", "", v("name").upper())
+    who = re.sub(r"\D", "", v("patient_dob"))      # (name isn't used: misreads would only add failures)
     dos = re.sub(r"\D", "", v("dos"))
     return f"EM{num}-{dos}-{who}"
 
@@ -1882,7 +1882,7 @@ def status(cid):
         fields.append({"label": lbl, "flag": "warn" if (f == "missing" and k not in need_paper) else f})
     return jsonify(status="done", dependent=bool((d.get("dependent") or {}).get("v")), fields=fields)
 
-CHECKABLE_EYEMED = [("name", "Patient"), ("auth", "Member ID"), ("dos", "Date of service"), ("hcodes", "Dx (first is used)"),
+CHECKABLE_EYEMED = [("auth", "Member ID"), ("dos", "Date of service"), ("hcodes", "Dx (first is used)"),
                     ("location", "Location")]
 CHECKABLE = [("auth", "Auth #"), ("dependent", "Type"), ("dos", "Date of service"), ("insured_dob", "Holder DOB"),
              ("hcodes", "Dx"), ("copay", "Copay"), ("gender", "Patient sex"), ("insured_gender", "Holder sex")]
